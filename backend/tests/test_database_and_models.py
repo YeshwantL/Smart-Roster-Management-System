@@ -1,0 +1,107 @@
+from uuid import uuid4
+
+from sqlalchemy import func, select, text
+from sqlalchemy.exc import IntegrityError
+
+from app.database import create_database_engine, normalize_database_url
+from app.models import (
+    Brand,
+    Employee,
+    EmployeeAssignment,
+    EmployeeAvailability,
+    Holiday,
+    Leave,
+    OperatingRule,
+    Pod,
+    Process,
+    WeeklyOffPreference,
+)
+from app.services.seed import seed_data
+
+
+def test_database_connection_and_seeded_model_counts(db_session) -> None:
+    assert db_session.execute(text("SELECT 1")).scalar_one() == 1
+    expected_counts = {
+        Employee: 30,
+        Pod: 5,
+        Brand: 10,
+        Process: 40,
+        EmployeeAssignment: 112,
+        OperatingRule: 200,
+        EmployeeAvailability: 150,
+        Leave: 3,
+        Holiday: 3,
+        WeeklyOffPreference: 60,
+    }
+    for model, expected in expected_counts.items():
+        assert db_session.scalar(select(func.count()).select_from(model)) == expected
+
+
+def test_postgresql_url_uses_installed_psycopg_driver() -> None:
+    assert normalize_database_url("postgresql://user:pass@localhost/db").startswith(
+        "postgresql+psycopg://"
+    )
+    engine = create_database_engine("postgresql://user:pass@localhost/db")
+    try:
+        assert engine.dialect.driver == "psycopg"
+    finally:
+        engine.dispose()
+
+
+def test_pod_leads_and_employee_brand_process_relationships(db_session) -> None:
+    pods = db_session.scalars(select(Pod)).all()
+    assert len(pods) == 5
+    for pod in pods:
+        assert pod.lead_employee is not None
+        assert pod.lead_employee.pod_id == pod.id
+
+    assignment = db_session.scalar(select(EmployeeAssignment))
+    assert assignment is not None
+    assert assignment.process.brand in db_session.scalars(select(Brand)).all()
+    assert assignment.process in assignment.employee.assignments[0].process.brand.processes
+    assert assignment.employee.pod is not None
+
+
+def test_duplicate_employee_process_assignment_is_rejected(db_session) -> None:
+    original = db_session.scalar(select(EmployeeAssignment))
+    assert original is not None
+    duplicate = EmployeeAssignment(
+        employee_id=original.employee_id,
+        process_id=original.process_id,
+    )
+    db_session.add(duplicate)
+
+    try:
+        db_session.commit()
+    except IntegrityError:
+        db_session.rollback()
+    else:
+        raise AssertionError("A duplicate employee/process assignment was accepted")
+
+
+def test_pod_lead_must_belong_to_that_pod(db_session) -> None:
+    employee = db_session.scalar(select(Employee))
+    assert employee is not None
+    db_session.add(
+        Pod(
+            id=uuid4(),
+            code="INVALID",
+            name="Invalid lead test pod",
+            lead_employee_id=employee.id,
+        )
+    )
+
+    try:
+        db_session.commit()
+    except IntegrityError:
+        db_session.rollback()
+    else:
+        raise AssertionError("A pod with another pod's employee as lead was accepted")
+
+
+def test_seed_data_is_idempotent(db_session) -> None:
+    before = seed_data(db_session)
+    after = seed_data(db_session)
+    db_session.commit()
+
+    assert after == before

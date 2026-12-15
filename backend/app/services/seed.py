@@ -1,0 +1,388 @@
+import json
+from datetime import date, time
+from pathlib import Path
+from uuid import NAMESPACE_URL, UUID, uuid5
+
+from dotenv import load_dotenv
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+load_dotenv(Path(__file__).resolve().parents[2] / ".env")
+
+from app.database import SessionLocal
+from app.models import (
+    Brand,
+    Employee,
+    EmployeeAssignment,
+    EmployeeAvailability,
+    EmployeeRole,
+    Holiday,
+    Leave,
+    LeaveStatus,
+    OperatingRule,
+    Pod,
+    Process,
+    WeeklyOffPreference,
+)
+from app.services.security import hash_password
+
+PODS = (
+    ("POD-01", "Northstar Pod", "lead-01@datastraw.test", "Morgan Reed"),
+    ("POD-02", "Cedar Pod", "lead-02@datastraw.test", "Ellis Quinn"),
+    ("POD-03", "Harbor Pod", "lead-03@datastraw.test", "Jordan Bell"),
+    ("POD-04", "Willow Pod", "lead-04@datastraw.test", "Remy Sloane"),
+    ("POD-05", "Summit Pod", "lead-05@datastraw.test", "Devon Park"),
+)
+
+BRANDS = (
+    ("JUNIPER", "Juniper Outfitters"),
+    ("HARBOR", "Harbor Home"),
+    ("CLOUDLINE", "Cloudline Travel"),
+    ("NORTHWIND", "Northwind Market"),
+    ("EMBEROAK", "Ember & Oak"),
+    ("ASTER", "Aster Learning"),
+    ("BLUEBIRD", "Bluebird Goods"),
+    ("COPPERFIELD", "Copperfield Supply"),
+    ("WILLOWWEST", "Willow & West"),
+    ("SUNCREST", "Suncrest Wellness"),
+)
+
+PROCESSES = (
+    ("SUPPORT", "Customer Support", "Respond to customer questions and service cases."),
+    ("CLAIMS", "Claims Processing", "Review and process incoming customer claims."),
+    ("ORDERS", "Order Management", "Coordinate order updates, returns, and fulfillment."),
+    ("QUALITY", "Quality Assurance", "Review service quality and process accuracy."),
+)
+
+STAFF_NAMES = (
+    "Taylor Finch", "Alex Rowan", "Skylar Moss", "River Lane", "Jamie Alder",
+    "Rory Ellis", "Sage Monroe", "Cameron Wren", "Jules Hart", "Dakota Fern",
+    "Avery Ash", "Rowan Hollis", "Emery Vale", "Parker Wynn", "Charlie North",
+    "Micah Snow", "Finley Gray", "Blair Cedar", "Reese Lark", "Lennox Stone",
+    "Drew Marlow", "Kit Rivers", "Arden Birch",
+)
+
+PROCESS_HOURS = (
+    (time(8, 0), time(20, 0)),
+    (time(9, 0), time(17, 0)),
+    (time(7, 0), time(19, 0)),
+    (time(9, 0), time(18, 0)),
+)
+
+PASSWORDS = {
+    "admin": "DemoAdmin!234",
+    "operations": "DemoOps!234",
+    "lead": "DemoLead!234",
+    "employee": "DemoEmployee!234",
+}
+
+
+def stable_id(entity: str, key: str) -> UUID:
+    return uuid5(NAMESPACE_URL, f"datastraw-smart-roster:{entity}:{key}")
+
+
+def employee_specs() -> list[tuple[str, str, EmployeeRole, str, str]]:
+    specs = [
+        (
+            "admin@datastraw.test",
+            "Ari Vale",
+            EmployeeRole.ADMIN,
+            "POD-01",
+            "admin",
+        ),
+        (
+            "operations@datastraw.test",
+            "Casey Rowan",
+            EmployeeRole.OPERATIONS_MANAGER,
+            "POD-01",
+            "operations",
+        ),
+    ]
+    for pod_code, _, lead_email, lead_name in PODS:
+        specs.append(
+            (lead_email, lead_name, EmployeeRole.POD_LEAD, pod_code, "lead")
+        )
+    for index, name in enumerate(STAFF_NAMES):
+        pod_code = PODS[index % len(PODS)][0]
+        specs.append(
+            (
+                f"employee{index + 1:02d}@datastraw.test",
+                name,
+                EmployeeRole.EMPLOYEE,
+                pod_code,
+                "employee",
+            )
+        )
+    return specs
+
+
+def seed_data(db: Session) -> dict[str, int]:
+    pod_by_code = {pod.code: pod for pod in db.scalars(select(Pod)).all()}
+    for code, name, lead_email, _ in PODS:
+        if code not in pod_by_code:
+            pod = Pod(
+                id=stable_id("pod", code),
+                code=code,
+                name=name,
+                lead_employee_id=stable_id("employee", lead_email),
+            )
+            db.add(pod)
+            pod_by_code[code] = pod
+
+    seeded_password_hashes: dict[str, str] = {}
+    employee_by_email = {
+        employee.email: employee
+        for employee in db.scalars(select(Employee)).all()
+    }
+    for email, full_name, role, pod_code, password_group in employee_specs():
+        if email in employee_by_email:
+            continue
+        if password_group not in seeded_password_hashes:
+            seeded_password_hashes[password_group] = hash_password(
+                PASSWORDS[password_group]
+            )
+        password_hash = seeded_password_hashes[password_group]
+        employee = Employee(
+            id=stable_id("employee", email),
+            full_name=full_name,
+            email=email,
+            password_hash=password_hash,
+            role=role,
+            pod=pod_by_code[pod_code],
+        )
+        db.add(employee)
+        employee_by_email[email] = employee
+    db.flush()
+
+    brand_by_code = {brand.code: brand for brand in db.scalars(select(Brand)).all()}
+    for code, name in BRANDS:
+        if code not in brand_by_code:
+            brand = Brand(
+                id=stable_id("brand", code),
+                code=code,
+                name=name,
+                client_name=f"{name} Group",
+            )
+            db.add(brand)
+            brand_by_code[code] = brand
+    db.flush()
+
+    process_by_key = {
+        (process.brand_id, process.code): process
+        for process in db.scalars(select(Process)).all()
+    }
+    for brand_code, _ in BRANDS:
+        brand = brand_by_code[brand_code]
+        for process_code, name, description in PROCESSES:
+            key = (brand.id, process_code)
+            if key not in process_by_key:
+                process = Process(
+                    id=stable_id("process", f"{brand_code}:{process_code}"),
+                    brand=brand,
+                    code=process_code,
+                    name=name,
+                    description=description,
+                )
+                db.add(process)
+                process_by_key[key] = process
+    db.flush()
+
+    existing_assignments = set(
+        db.execute(
+            select(EmployeeAssignment.employee_id, EmployeeAssignment.process_id)
+        ).all()
+    )
+    staff_emails = [f"employee{index + 1:02d}@datastraw.test" for index in range(23)]
+    for brand_index, (brand_code, _) in enumerate(BRANDS):
+        if brand_index == 0:
+            assigned_staff = [staff_emails[0]]
+        else:
+            first_staff = (brand_index * 2) % len(staff_emails)
+            assigned_staff = [
+                staff_emails[(first_staff + offset) % len(staff_emails)]
+                for offset in range(3)
+            ]
+        brand = brand_by_code[brand_code]
+        for process_code, _, _ in PROCESSES:
+            process = process_by_key[(brand.id, process_code)]
+            for email in assigned_staff:
+                employee = employee_by_email[email]
+                assignment_key = (employee.id, process.id)
+                if assignment_key not in existing_assignments:
+                    db.add(
+                        EmployeeAssignment(
+                            id=stable_id(
+                                "assignment", f"{email}:{brand_code}:{process_code}"
+                            ),
+                            employee=employee,
+                            process=process,
+                        )
+                    )
+                    existing_assignments.add(assignment_key)
+
+            start_time, end_time = PROCESS_HOURS[
+                next(
+                    index
+                    for index, definition in enumerate(PROCESSES)
+                    if definition[0] == process_code
+                )
+            ]
+            existing_rule_days = set(
+                db.scalars(
+                    select(OperatingRule.day_of_week).where(
+                        OperatingRule.process_id == process.id,
+                        OperatingRule.shift_code == "DAY",
+                    )
+                ).all()
+            )
+            for weekday in range(5):
+                if weekday in existing_rule_days:
+                    continue
+                min_staff = 2 + (brand_index % 2) + (
+                    next(
+                        index
+                        for index, definition in enumerate(PROCESSES)
+                        if definition[0] == process_code
+                    )
+                    % 2
+                )
+                db.add(
+                    OperatingRule(
+                        id=stable_id(
+                            "operating-rule",
+                            f"{brand_code}:{process_code}:{weekday}:DAY",
+                        ),
+                        process=process,
+                        day_of_week=weekday,
+                        shift_code="DAY",
+                        start_time=start_time,
+                        end_time=end_time,
+                        min_staff=min_staff,
+                        max_staff=min_staff + 4,
+                    )
+                )
+
+    existing_availability = set(
+        db.execute(
+            select(
+                EmployeeAvailability.employee_id,
+                EmployeeAvailability.day_of_week,
+            )
+        ).all()
+    )
+    for email, *_ in employee_specs():
+        employee = employee_by_email[email]
+        for weekday in range(5):
+            key = (employee.id, weekday)
+            if key not in existing_availability:
+                db.add(
+                    EmployeeAvailability(
+                        id=stable_id("availability", f"{email}:{weekday}"),
+                        employee=employee,
+                        day_of_week=weekday,
+                        start_time=time(9, 0),
+                        end_time=time(17, 0),
+                        is_available=True,
+                    )
+                )
+                existing_availability.add(key)
+
+    existing_preferences = set(
+        db.execute(
+            select(
+                WeeklyOffPreference.employee_id,
+                WeeklyOffPreference.day_of_week,
+            )
+        ).all()
+    )
+    for email, *_ in employee_specs():
+        employee = employee_by_email[email]
+        for weekday, rank in ((6, 1), (5, 2)):
+            key = (employee.id, weekday)
+            if key not in existing_preferences:
+                db.add(
+                    WeeklyOffPreference(
+                        id=stable_id("weekly-off", f"{email}:{weekday}"),
+                        employee=employee,
+                        day_of_week=weekday,
+                        preference_rank=rank,
+                    )
+                )
+                existing_preferences.add(key)
+
+    leave_specs = (
+        ("employee01@datastraw.test", date(2027, 1, 11), date(2027, 1, 12), LeaveStatus.PENDING),
+        ("employee08@datastraw.test", date(2027, 2, 3), date(2027, 2, 5), LeaveStatus.APPROVED),
+        ("employee16@datastraw.test", date(2027, 3, 19), date(2027, 3, 19), LeaveStatus.PENDING),
+    )
+    existing_leaves = set(
+        db.execute(
+            select(Leave.employee_id, Leave.start_date, Leave.end_date)
+        ).all()
+    )
+    for email, start_date, end_date, leave_status in leave_specs:
+        employee = employee_by_email[email]
+        key = (employee.id, start_date, end_date)
+        if key not in existing_leaves:
+            db.add(
+                Leave(
+                    id=stable_id("leave", f"{email}:{start_date}:{end_date}"),
+                    employee=employee,
+                    start_date=start_date,
+                    end_date=end_date,
+                    status=leave_status,
+                    reason="Personal time",
+                )
+            )
+            existing_leaves.add(key)
+
+    holiday_specs = (
+        (date(2026, 12, 25), "Winter Closure"),
+        (date(2027, 1, 1), "New Year Closure"),
+        (date(2027, 7, 5), "Summer Observance"),
+    )
+    existing_holidays = set(
+        db.scalars(select(Holiday.date)).all()
+    )
+    for holiday_date, name in holiday_specs:
+        if holiday_date not in existing_holidays:
+            db.add(
+                Holiday(
+                    id=stable_id("holiday", str(holiday_date)),
+                    date=holiday_date,
+                    name=name,
+                    description="Fictional client calendar closure",
+                )
+            )
+            existing_holidays.add(holiday_date)
+
+    db.flush()
+    models = (
+        Employee,
+        Pod,
+        Brand,
+        Process,
+        EmployeeAssignment,
+        OperatingRule,
+        EmployeeAvailability,
+        Leave,
+        Holiday,
+        WeeklyOffPreference,
+    )
+    return {
+        model.__tablename__: db.scalar(select(func.count()).select_from(model)) or 0
+        for model in models
+    }
+
+
+def seed_database() -> dict[str, int]:
+    with SessionLocal.begin() as db:
+        return seed_data(db)
+
+
+def main() -> None:
+    print(json.dumps(seed_database(), indent=2, sort_keys=True))
+
+
+if __name__ == "__main__":
+    main()
