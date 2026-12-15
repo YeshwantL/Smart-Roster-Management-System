@@ -1,17 +1,21 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { getCurrentUser, login, type CurrentUser } from "./api";
+import SchedulingManagement from "./SchedulingManagement";
 
 type HealthStatus = "checking" | "online" | "offline";
+type DashboardPage = "overview" | "calendars" | "availability" | "leave" | "approvals";
 type DashboardProps = {
+  token: string;
   user: CurrentUser;
   onLogout: () => void;
 };
 
 const navigation = [
-  { icon: "▦", label: "Overview", active: true },
-  { icon: "▤", label: "Schedule", active: false },
-  { icon: "♙", label: "Team", active: false },
-  { icon: "◷", label: "Time off", active: false },
+  { icon: "▦", label: "Overview", page: "overview" as const },
+  { icon: "▤", label: "Schedule", page: "calendars" as const },
+  { icon: "♙", label: "Team", page: "availability" as const },
+  { icon: "◷", label: "Time off", page: "leave" as const },
+  { icon: "✓", label: "Approvals", page: "approvals" as const },
 ];
 
 const shifts = [
@@ -63,6 +67,7 @@ function App() {
 
   return (
     <Dashboard
+      token={token}
       user={user}
       onLogout={handleLogout}
     />
@@ -132,8 +137,9 @@ function LoginPage({
   );
 }
 
-function Dashboard({ user, onLogout }: DashboardProps) {
+function Dashboard({ token, user, onLogout }: DashboardProps) {
   const [health, setHealth] = useState<HealthStatus>("checking");
+  const [activePage, setActivePage] = useState<DashboardPage>("overview");
   const apiBaseUrl = import.meta.env.VITE_API_BASE_URL ?? "http://localhost:8000";
   const firstName = user.full_name.split(" ")[0];
   const initials = user.full_name
@@ -178,11 +184,15 @@ function Dashboard({ user, onLogout }: DashboardProps) {
         <div className="nav-label">MENU</div>
         <nav aria-label="Main navigation">
           {navigation.map((item) => (
-            <a className={`nav-item${item.active ? " active" : ""}`} href="#" key={item.label}>
+            <button
+              className={`nav-item${activePage === item.page ? " active" : ""}`}
+              type="button"
+              onClick={() => setActivePage(item.page)}
+              key={item.label}
+            >
               <span className="nav-icon" aria-hidden="true">{item.icon}</span>
               {item.label}
-              {item.label === "Time off" && <span className="nav-count">3</span>}
-            </a>
+            </button>
           ))}
         </nav>
         <div className="sidebar-bottom">
@@ -202,7 +212,7 @@ function Dashboard({ user, onLogout }: DashboardProps) {
 
       <main className="main-content">
         <header className="topbar">
-          <div className="breadcrumbs">Workspace <span>/</span> <strong>Overview</strong></div>
+          <div className="breadcrumbs">Workspace <span>/</span> <strong>{navigation.find((item) => item.page === activePage)?.label}</strong></div>
           <div className="topbar-actions">
             <div className={`connection-status ${health}`} role="status">
               <span className="status-dot" />
@@ -216,6 +226,8 @@ function Dashboard({ user, onLogout }: DashboardProps) {
         </header>
 
         <div className="page-content">
+          {activePage === "overview" ? (
+            <>
           <section className="welcome-row">
             <div>
               <div className="eyebrow">
@@ -229,7 +241,7 @@ function Dashboard({ user, onLogout }: DashboardProps) {
               <h1>Good morning, {firstName} <span>✦</span></h1>
               <p className="welcome-copy">Here’s what’s happening with your team today.</p>
             </div>
-            <button className="primary-button"><span>＋</span> Create schedule</button>
+            <button className="primary-button" onClick={() => setActivePage("calendars")}>Manage calendars <span>→</span></button>
           </section>
 
           <section className="metrics-grid" aria-label="Team overview">
@@ -294,6 +306,20 @@ function Dashboard({ user, onLogout }: DashboardProps) {
           </section>
 
           <footer className="page-footer"><span>© 2024 DataStraw</span><span>Smart scheduling, made simple.</span><a href="mailto:support@datastraw.example">Help & support</a></footer>
+            </>
+          ) : (
+            <SchedulingManagement
+              token={token}
+              user={user}
+              initialPanel={activePage === "availability"
+                ? "availability"
+                : activePage === "leave"
+                  ? "leave"
+                  : activePage === "approvals"
+                    ? "approvals"
+                    : "calendars"}
+            />
+          )}
         </div>
       </main>
     </div>

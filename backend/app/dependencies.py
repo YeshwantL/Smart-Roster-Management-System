@@ -50,3 +50,19 @@ def require_roles(*allowed_roles: EmployeeRole) -> Callable[..., Employee]:
         return current_user
 
     return role_dependency
+
+
+def require_employee_access(current_user: Employee, employee: Employee) -> None:
+    if current_user.role in {EmployeeRole.ADMIN, EmployeeRole.OPERATIONS_MANAGER}:
+        return
+    if current_user.id == employee.id:
+        return
+    if (
+        current_user.role == EmployeeRole.POD_LEAD
+        and current_user.pod_id == employee.pod_id
+    ):
+        return
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail="You do not have access to this employee's schedule",
+    )

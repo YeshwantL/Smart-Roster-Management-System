@@ -1,11 +1,25 @@
 from app.models.base import Base
-from app.models.calendar import Holiday, OperatingRule
-from app.models.enums import EmployeeRole, LeaveStatus
+from app.models.calendar import (
+    Holiday,
+    HolidayProcessOverride,
+    OperatingCalendar,
+    OperatingRule,
+)
+from app.models.enums import (
+    CompOffStatus,
+    EmployeeRole,
+    HolidayPolicy,
+    LeaveStatus,
+    LeaveType,
+)
 from app.models.organization import Brand, Pod, Process
 from app.models.people import (
+    CompOffRecord,
     Employee,
     EmployeeAssignment,
     EmployeeAvailability,
+    EmployeeScheduleException,
+    EmployeeWeeklyOff,
     Leave,
     WeeklyOffPreference,
 )
@@ -13,13 +27,21 @@ from app.models.people import (
 __all__ = [
     "Base",
     "Brand",
+    "CompOffRecord",
+    "CompOffStatus",
     "Employee",
     "EmployeeAssignment",
     "EmployeeAvailability",
     "EmployeeRole",
+    "EmployeeScheduleException",
+    "EmployeeWeeklyOff",
     "Holiday",
+    "HolidayPolicy",
+    "HolidayProcessOverride",
     "Leave",
     "LeaveStatus",
+    "LeaveType",
+    "OperatingCalendar",
     "OperatingRule",
     "Pod",
     "Process",

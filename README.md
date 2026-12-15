@@ -1,6 +1,6 @@
 # DataStraw Smart Roster
 
-React, Vite, TypeScript, Tailwind CSS, FastAPI, SQLAlchemy 2, and Alembic starter. The authenticated dashboard is still the Phase 1 shell; scheduling, management screens, and roster optimization are not implemented yet.
+React, Vite, TypeScript, Tailwind CSS, FastAPI, SQLAlchemy 2, and Alembic. The authenticated dashboard includes process operating calendars, employee availability, weekly-off preferences, holidays, leave requests/reviews, and comp-off records. Roster generation is intentionally not implemented.
 
 ## Prerequisites
 
@@ -60,6 +60,33 @@ The seed command creates fictional, development-only accounts:
 | EMPLOYEE | `employee01@datastraw.test` | `DemoEmployee!234` |
 
 Pods 2–5 use `lead-02@datastraw.test` through `lead-05@datastraw.test` with the same development pod-lead password. All credentials are seeded only for local assessment use.
+
+## Schedule management
+
+The seed command creates 30 fictional employees, 5 pods, 10 brands with 4 processes each, process-specific holiday calendars and overrides, weekly availability, recurring weekly offs, preferences, a date exception, sample leave requests, and a comp-off record. Running the seed command repeatedly is safe.
+
+The authenticated dashboard has sections for:
+
+- **Calendars:** effective-dated public-holiday policies per brand/process and a process/day operating schedule lookup.
+- **Availability:** recurring employee weekday availability and employee-specific dated exceptions. A process-specific exception requires an active employee assignment.
+- **Weekly offs:** effective-dated recurring days off and ranked employee preferences.
+- **Leave:** planned, sick, or comp-off requests, request history, and approval/rejection. Pending or approved date overlaps are rejected; rejected leave does not block resubmission.
+- **Public holidays:** dated holiday records and process-specific coverage overrides. An override takes precedence over that process calendar's holiday policy.
+- **Operating rules:** effective-dated shifts, operating weekdays (including Sunday), and min/max staffing by process.
+
+`ADMIN` and `OPERATIONS_MANAGER` can edit process calendars, operating rules, and public holidays, assign comp-off records, and review all leave. `POD_LEAD` can review leave and manage schedules within their pod. Employees can manage their own availability, weekly-off preferences, and leave requests. All schedule APIs require authentication; user registration is not exposed.
+
+Key API routes:
+
+| Route | Purpose |
+| --- | --- |
+| `GET /api/scheduling/operating-day?process_id=<uuid>&date=YYYY-MM-DD` | Resolve Sunday/holiday coverage and applicable shifts for a process |
+| `/api/scheduling/operating-calendars`, `/api/scheduling/operating-rules` | List and manage process-specific calendars and shifts |
+| `/api/scheduling/holidays`, `/api/scheduling/holiday-overrides` | List/edit holidays and configure per-process holiday coverage |
+| `/api/schedules/availability`, `/api/schedules/exceptions` | Manage recurring availability and dated exceptions |
+| `/api/schedules/weekly-offs`, `/api/schedules/weekly-off-preferences/{employee_id}` | Manage recurring offs and ranked preferences |
+| `/api/leaves`, `/api/leaves/{leave_id}/decision` | Request, list, approve, or reject leave |
+| `/api/comp-offs` | List employee comp-off records or create records as a manager |
 
 ## Frontend setup
 

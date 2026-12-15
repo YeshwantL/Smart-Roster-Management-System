@@ -6,11 +6,16 @@ from sqlalchemy.exc import IntegrityError
 from app.database import create_database_engine, normalize_database_url
 from app.models import (
     Brand,
+    CompOffRecord,
     Employee,
     EmployeeAssignment,
     EmployeeAvailability,
+    EmployeeScheduleException,
+    EmployeeWeeklyOff,
     Holiday,
+    HolidayProcessOverride,
     Leave,
+    OperatingCalendar,
     OperatingRule,
     Pod,
     Process,
@@ -27,10 +32,15 @@ def test_database_connection_and_seeded_model_counts(db_session) -> None:
         Brand: 10,
         Process: 40,
         EmployeeAssignment: 112,
-        OperatingRule: 200,
+        OperatingRule: 202,
+        OperatingCalendar: 40,
         EmployeeAvailability: 150,
+        EmployeeWeeklyOff: 45,
+        EmployeeScheduleException: 1,
+        CompOffRecord: 1,
         Leave: 3,
         Holiday: 3,
+        HolidayProcessOverride: 1,
         WeeklyOffPreference: 60,
     }
     for model, expected in expected_counts.items():
@@ -60,6 +70,13 @@ def test_pod_leads_and_employee_brand_process_relationships(db_session) -> None:
     assert assignment.process.brand in db_session.scalars(select(Brand)).all()
     assert assignment.process in assignment.employee.assignments[0].process.brand.processes
     assert assignment.employee.pod is not None
+    assert assignment.process.operating_calendars
+    assert assignment.employee.weekly_offs
+
+    holiday = db_session.scalar(select(Holiday))
+    assert holiday is not None
+    assert holiday.process_overrides
+    assert holiday.process_overrides[0].process.brand is not None
 
 
 def test_duplicate_employee_process_assignment_is_rejected(db_session) -> None:

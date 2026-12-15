@@ -13,7 +13,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.models.base import Base, TimestampMixin, UUIDPrimaryKey
 
 if TYPE_CHECKING:
-    from app.models.calendar import OperatingRule
+    from app.models.calendar import HolidayProcessOverride, OperatingCalendar, OperatingRule
     from app.models.people import Employee, EmployeeAssignment
 
 
@@ -85,5 +85,11 @@ class Process(UUIDPrimaryKey, TimestampMixin, Base):
         back_populates="process"
     )
     operating_rules: Mapped[list["OperatingRule"]] = relationship(
+        back_populates="process", cascade="all, delete-orphan"
+    )
+    operating_calendars: Mapped[list["OperatingCalendar"]] = relationship(
+        back_populates="process", cascade="all, delete-orphan"
+    )
+    holiday_overrides: Mapped[list["HolidayProcessOverride"]] = relationship(
         back_populates="process", cascade="all, delete-orphan"
     )

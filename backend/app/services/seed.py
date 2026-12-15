@@ -12,13 +12,20 @@ load_dotenv(Path(__file__).resolve().parents[2] / ".env")
 from app.database import SessionLocal
 from app.models import (
     Brand,
+    CompOffRecord,
+    CompOffStatus,
     Employee,
     EmployeeAssignment,
     EmployeeAvailability,
     EmployeeRole,
+    EmployeeScheduleException,
+    EmployeeWeeklyOff,
     Holiday,
+    HolidayPolicy,
+    HolidayProcessOverride,
     Leave,
     LeaveStatus,
+    OperatingCalendar,
     OperatingRule,
     Pod,
     Process,
@@ -259,8 +266,60 @@ def seed_data(db: Session) -> dict[str, int]:
                         end_time=end_time,
                         min_staff=min_staff,
                         max_staff=min_staff + 4,
+                        effective_from=date(2026, 1, 1),
                     )
                 )
+            if (
+                (brand_index, process_code) in {(0, "SUPPORT"), (1, "ORDERS")}
+                and 6 not in existing_rule_days
+            ):
+                db.add(
+                    OperatingRule(
+                        id=stable_id(
+                            "operating-rule",
+                            f"{brand_code}:{process_code}:6:DAY",
+                        ),
+                        process=process,
+                        day_of_week=6,
+                        shift_code="DAY",
+                        start_time=start_time,
+                        end_time=end_time,
+                        min_staff=2,
+                        max_staff=6,
+                        effective_from=date(2026, 1, 1),
+                    )
+                )
+
+    existing_calendars = {
+        (calendar.process_id, calendar.effective_from): calendar
+        for calendar in db.scalars(select(OperatingCalendar)).all()
+    }
+    for brand_index, (brand_code, _) in enumerate(BRANDS):
+        brand = brand_by_code[brand_code]
+        for process_index, (process_code, _, _) in enumerate(PROCESSES):
+            process = process_by_key[(brand.id, process_code)]
+            effective_from = date(2026, 1, 1)
+            key = (process.id, effective_from)
+            policy = (
+                HolidayPolicy.OPERATE
+                if (brand_index + process_index) % 3 == 2
+                else HolidayPolicy.CLOSED
+            )
+            if key not in existing_calendars:
+                db.add(
+                    OperatingCalendar(
+                        id=stable_id(
+                            "operating-calendar", f"{brand_code}:{process_code}:2026"
+                        ),
+                        process=process,
+                        effective_from=date(2026, 1, 1),
+                        public_holiday_policy=policy,
+                    )
+                )
+            elif existing_calendars[key].id == stable_id(
+                "operating-calendar", f"{brand_code}:{process_code}:2026"
+            ):
+                existing_calendars[key].public_holiday_policy = policy
 
     existing_availability = set(
         db.execute(
@@ -310,6 +369,31 @@ def seed_data(db: Session) -> dict[str, int]:
                 )
                 existing_preferences.add(key)
 
+    existing_weekly_offs = set(
+        db.execute(
+            select(
+                EmployeeWeeklyOff.employee_id,
+                EmployeeWeeklyOff.day_of_week,
+                EmployeeWeeklyOff.effective_from,
+            )
+        ).all()
+    )
+    for index, (email, *_rest) in enumerate(employee_specs()):
+        employee = employee_by_email[email]
+        week_off_days = (6, 5) if index % 2 else (6,)
+        for weekday in week_off_days:
+            key = (employee.id, weekday, date(2026, 1, 1))
+            if key not in existing_weekly_offs:
+                db.add(
+                    EmployeeWeeklyOff(
+                        id=stable_id("employee-weekly-off", f"{email}:{weekday}:2026"),
+                        employee=employee,
+                        day_of_week=weekday,
+                        effective_from=date(2026, 1, 1),
+                    )
+                )
+                existing_weekly_offs.add(key)
+
     leave_specs = (
         ("employee01@datastraw.test", date(2027, 1, 11), date(2027, 1, 12), LeaveStatus.PENDING),
         ("employee08@datastraw.test", date(2027, 2, 3), date(2027, 2, 5), LeaveStatus.APPROVED),
@@ -357,6 +441,66 @@ def seed_data(db: Session) -> dict[str, int]:
             existing_holidays.add(holiday_date)
 
     db.flush()
+    existing_overrides = set(
+        db.execute(
+            select(
+                HolidayProcessOverride.process_id,
+                HolidayProcessOverride.holiday_id,
+            )
+        ).all()
+    )
+    winter_holiday = db.scalar(
+        select(Holiday).where(Holiday.date == date(2026, 12, 25))
+    )
+    if winter_holiday is not None:
+        process = process_by_key[
+            (brand_by_code["JUNIPER"].id, "SUPPORT")
+        ]
+        key = (process.id, winter_holiday.id)
+        if key not in existing_overrides:
+            db.add(
+                HolidayProcessOverride(
+                    id=stable_id("holiday-override", "JUNIPER:SUPPORT:2026-12-25"),
+                    process=process,
+                    holiday=winter_holiday,
+                    requires_coverage=True,
+                    notes="Fictional support process maintains holiday coverage.",
+                )
+            )
+
+    exception_employee = employee_by_email["employee01@datastraw.test"]
+    exception_process = process_by_key[
+        (brand_by_code["JUNIPER"].id, "SUPPORT")
+    ]
+    exception_id = stable_id(
+        "schedule-exception", "employee01:2027-02-14:unavailable"
+    )
+    if db.get(EmployeeScheduleException, exception_id) is None:
+        db.add(
+            EmployeeScheduleException(
+                id=exception_id,
+                employee=exception_employee,
+                process=exception_process,
+                exception_date=date(2027, 2, 14),
+                is_available=False,
+                reason="Fictional scheduled personal day",
+            )
+        )
+
+    comp_off_id = stable_id("comp-off", "employee05:2026-01-08")
+    if db.get(CompOffRecord, comp_off_id) is None:
+        db.add(
+            CompOffRecord(
+                id=comp_off_id,
+                employee=employee_by_email["employee05@datastraw.test"],
+                earned_on=date(2026, 1, 8),
+                expires_on=date(2027, 12, 31),
+                status=CompOffStatus.AVAILABLE,
+                reason="Fictional approved weekend coverage.",
+            )
+        )
+
+    db.flush()
     models = (
         Employee,
         Pod,
@@ -364,10 +508,15 @@ def seed_data(db: Session) -> dict[str, int]:
         Process,
         EmployeeAssignment,
         OperatingRule,
+        OperatingCalendar,
         EmployeeAvailability,
+        EmployeeWeeklyOff,
+        EmployeeScheduleException,
         Leave,
         Holiday,
+        HolidayProcessOverride,
         WeeklyOffPreference,
+        CompOffRecord,
     )
     return {
         model.__tablename__: db.scalar(select(func.count()).select_from(model)) or 0

@@ -12,3 +12,20 @@ class LeaveStatus(str, Enum):
     PENDING = "PENDING"
     APPROVED = "APPROVED"
     REJECTED = "REJECTED"
+
+
+class LeaveType(str, Enum):
+    PLANNED = "PLANNED"
+    SICK = "SICK"
+    COMP_OFF = "COMP_OFF"
+
+
+class HolidayPolicy(str, Enum):
+    OPERATE = "OPERATE"
+    CLOSED = "CLOSED"
+
+
+class CompOffStatus(str, Enum):
+    AVAILABLE = "AVAILABLE"
+    USED = "USED"
+    EXPIRED = "EXPIRED"

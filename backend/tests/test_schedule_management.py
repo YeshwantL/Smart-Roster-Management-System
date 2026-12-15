@@ -1,0 +1,324 @@
+from datetime import date
+
+
+def _token(client, email: str, password: str) -> str:
+    response = client.post(
+        "/api/auth/login", json={"email": email, "password": password}
+    )
+    assert response.status_code == 200
+    return response.json()["access_token"]
+
+
+def _headers(token: str) -> dict[str, str]:
+    return {"Authorization": f"Bearer {token}"}
+
+
+def _process_id(client, headers: dict[str, str], brand_code: str, process_code: str) -> str:
+    response = client.get("/api/scheduling/processes", headers=headers)
+    assert response.status_code == 200
+    return next(
+        row["id"]
+        for row in response.json()
+        if row["brand_code"] == brand_code and row["process_code"] == process_code
+    )
+
+
+def _employee_id(client, headers: dict[str, str], email: str) -> str:
+    response = client.get("/api/schedules/employees", headers=headers)
+    assert response.status_code == 200
+    return next(row["id"] for row in response.json() if row["email"] == email)
+
+
+def test_sunday_operation_and_process_specific_holiday_calendars(client) -> None:
+    token = _token(client, "admin@datastraw.test", "DemoAdmin!234")
+    headers = _headers(token)
+    support_id = _process_id(client, headers, "JUNIPER", "SUPPORT")
+    claims_id = _process_id(client, headers, "JUNIPER", "CLAIMS")
+
+    sunday = client.get(
+        "/api/scheduling/operating-day",
+        params={"process_id": support_id, "date": "2027-01-03"},
+        headers=headers,
+    )
+    assert sunday.status_code == 200
+    assert sunday.json()["is_public_holiday"] is False
+    assert sunday.json()["requires_coverage"] is True
+    assert [rule["day_of_week"] for rule in sunday.json()["shifts"]] == [6]
+
+    support_holiday = client.get(
+        "/api/scheduling/operating-day",
+        params={"process_id": support_id, "date": "2026-12-25"},
+        headers=headers,
+    )
+    claims_holiday = client.get(
+        "/api/scheduling/operating-day",
+        params={"process_id": claims_id, "date": "2026-12-25"},
+        headers=headers,
+    )
+    assert support_holiday.status_code == claims_holiday.status_code == 200
+    assert support_holiday.json()["requires_coverage"] is True
+    assert support_holiday.json()["public_holiday_policy"] == "CLOSED"
+    assert support_holiday.json()["shifts"]
+    assert claims_holiday.json()["requires_coverage"] is False
+    assert claims_holiday.json()["shifts"] == []
+
+    monday_support = client.get(
+        "/api/scheduling/operating-day",
+        params={"process_id": support_id, "date": "2027-01-04"},
+        headers=headers,
+    ).json()
+    monday_claims = client.get(
+        "/api/scheduling/operating-day",
+        params={"process_id": claims_id, "date": "2027-01-04"},
+        headers=headers,
+    ).json()
+    assert monday_support["shifts"][0]["min_staff"] != monday_claims["shifts"][0]["min_staff"]
+
+
+def test_weekly_off_preferences_exceptions_and_assignment_validation(client) -> None:
+    admin_headers = _headers(_token(client, "admin@datastraw.test", "DemoAdmin!234"))
+    employee_id = _employee_id(
+        client, admin_headers, "employee01@datastraw.test"
+    )
+    support_id = _process_id(client, admin_headers, "JUNIPER", "SUPPORT")
+    unassigned_process_id = _process_id(client, admin_headers, "HARBOR", "SUPPORT")
+
+    weekly_off = {
+        "employee_id": employee_id,
+        "day_of_week": 2,
+        "effective_from": "2028-01-01",
+        "effective_to": None,
+        "is_active": True,
+    }
+    created_off = client.post(
+        "/api/schedules/weekly-offs", json=weekly_off, headers=admin_headers
+    )
+    assert created_off.status_code == 201
+    duplicate_off = client.post(
+        "/api/schedules/weekly-offs", json=weekly_off, headers=admin_headers
+    )
+    assert duplicate_off.status_code == 409
+
+    preferences = client.put(
+        f"/api/schedules/weekly-off-preferences/{employee_id}",
+        headers=admin_headers,
+        json={
+            "preferences": [
+                {"day_of_week": 2, "preference_rank": 1},
+                {"day_of_week": 4, "preference_rank": 2},
+            ]
+        },
+    )
+    assert preferences.status_code == 200
+    assert [item["preference_rank"] for item in preferences.json()] == [1, 2]
+
+    availability_payload = {
+        "employee_id": employee_id,
+        "day_of_week": 5,
+        "start_time": "09:00",
+        "end_time": "12:00",
+        "is_available": True,
+    }
+    availability = client.post(
+        "/api/schedules/availability",
+        json=availability_payload,
+        headers=admin_headers,
+    )
+    assert availability.status_code == 201
+    overlapping_availability = client.post(
+        "/api/schedules/availability",
+        json={**availability_payload, "start_time": "11:00", "end_time": "13:00"},
+        headers=admin_headers,
+    )
+    assert overlapping_availability.status_code == 409
+
+    exception_payload = {
+        "employee_id": employee_id,
+        "process_id": support_id,
+        "exception_date": "2028-04-04",
+        "start_time": None,
+        "end_time": None,
+        "is_available": False,
+        "reason": "Personal day",
+    }
+    created_exception = client.post(
+        "/api/schedules/exceptions",
+        json=exception_payload,
+        headers=admin_headers,
+    )
+    assert created_exception.status_code == 201
+    overlapping_exception = client.post(
+        "/api/schedules/exceptions",
+        json={
+            **exception_payload,
+            "start_time": "09:00",
+            "end_time": "12:00",
+        },
+        headers=admin_headers,
+    )
+    assert overlapping_exception.status_code == 409
+    cross_process_overlap = client.post(
+        "/api/schedules/exceptions",
+        headers=admin_headers,
+        json={**exception_payload, "process_id": None},
+    )
+    assert cross_process_overlap.status_code == 409
+
+    invalid_assignment = client.post(
+        "/api/schedules/exceptions",
+        headers=admin_headers,
+        json={**exception_payload, "process_id": unassigned_process_id},
+    )
+    assert invalid_assignment.status_code == 422
+
+
+def test_leave_validation_approval_overlap_and_rejected_resubmission(client) -> None:
+    admin_headers = _headers(_token(client, "admin@datastraw.test", "DemoAdmin!234"))
+    employee_id = _employee_id(
+        client, admin_headers, "employee02@datastraw.test"
+    )
+    invalid_range = client.post(
+        "/api/leaves",
+        headers=admin_headers,
+        json={
+            "employee_id": employee_id,
+            "start_date": "2028-05-04",
+            "end_date": "2028-05-03",
+            "leave_type": "PLANNED",
+        },
+    )
+    assert invalid_range.status_code == 422
+
+    request_payload = {
+        "employee_id": employee_id,
+        "start_date": "2028-05-01",
+        "end_date": "2028-05-03",
+        "leave_type": "PLANNED",
+        "reason": "Assessment test",
+    }
+    request = client.post("/api/leaves", headers=admin_headers, json=request_payload)
+    assert request.status_code == 201
+    leave_id = request.json()["id"]
+
+    overlap = client.post(
+        "/api/leaves",
+        headers=admin_headers,
+        json={**request_payload, "start_date": "2028-05-03", "end_date": "2028-05-05"},
+    )
+    assert overlap.status_code == 409
+
+    decision = client.post(
+        f"/api/leaves/{leave_id}/decision",
+        headers=admin_headers,
+        json={"approved": True, "comment": "Approved for test"},
+    )
+    assert decision.status_code == 200
+    assert decision.json()["status"] == "APPROVED"
+    approved_overlap = client.post(
+        "/api/leaves",
+        headers=admin_headers,
+        json={**request_payload, "start_date": "2028-05-02", "end_date": "2028-05-02"},
+    )
+    assert approved_overlap.status_code == 409
+
+    rejected_payload = {
+        **request_payload,
+        "employee_id": _employee_id(
+            client, admin_headers, "employee03@datastraw.test"
+        ),
+        "start_date": "2028-06-10",
+        "end_date": "2028-06-10",
+    }
+    rejected_request = client.post(
+        "/api/leaves", headers=admin_headers, json=rejected_payload
+    )
+    assert rejected_request.status_code == 201
+    rejected = client.post(
+        f"/api/leaves/{rejected_request.json()['id']}/decision",
+        headers=admin_headers,
+        json={"approved": False, "comment": "Please resubmit later"},
+    )
+    assert rejected.status_code == 200
+    assert rejected.json()["status"] == "REJECTED"
+    resubmitted = client.post(
+        "/api/leaves", headers=admin_headers, json=rejected_payload
+    )
+    assert resubmitted.status_code == 201
+
+
+def test_management_roles_and_employee_comp_off_records(client) -> None:
+    employee_headers = _headers(
+        _token(client, "employee01@datastraw.test", "DemoEmployee!234")
+    )
+    denied = client.post(
+        "/api/scheduling/holidays",
+        headers=employee_headers,
+        json={
+            "date": date(2029, 1, 1).isoformat(),
+            "name": "Unauthorized test holiday",
+            "description": "",
+        },
+    )
+    assert denied.status_code == 403
+
+    comp_off_headers = _headers(
+        _token(client, "employee05@datastraw.test", "DemoEmployee!234")
+    )
+    employee_id = _employee_id(
+        client, comp_off_headers, "employee05@datastraw.test"
+    )
+    comp_off_response = client.get(
+        f"/api/comp-offs/{employee_id}", headers=comp_off_headers
+    )
+    assert comp_off_response.status_code == 200
+    assert len(comp_off_response.json()) == 1
+    assert comp_off_response.json()[0]["status"] == "AVAILABLE"
+
+
+def test_manager_can_add_edit_holidays_and_set_process_override(client) -> None:
+    headers = _headers(_token(client, "operations@datastraw.test", "DemoOps!234"))
+    holiday = client.post(
+        "/api/scheduling/holidays",
+        headers=headers,
+        json={
+            "date": "2029-01-01",
+            "name": "Assessment observance",
+            "description": "Initial description",
+        },
+    )
+    assert holiday.status_code == 201
+    holiday_id = holiday.json()["id"]
+    edited = client.put(
+        f"/api/scheduling/holidays/{holiday_id}",
+        headers=headers,
+        json={
+            "date": "2029-01-02",
+            "name": "Updated observance",
+            "description": "Updated description",
+        },
+    )
+    assert edited.status_code == 200
+    assert edited.json()["date"] == "2029-01-02"
+    assert edited.json()["name"] == "Updated observance"
+
+    process_id = _process_id(client, headers, "JUNIPER", "SUPPORT")
+    override = client.put(
+        "/api/scheduling/holiday-overrides",
+        headers=headers,
+        json={
+            "process_id": process_id,
+            "holiday_id": holiday_id,
+            "requires_coverage": False,
+            "notes": "No client coverage for this fictional observance.",
+        },
+    )
+    assert override.status_code == 200
+    assert override.json()["requires_coverage"] is False
+    resolved = client.get(
+        "/api/scheduling/operating-day",
+        headers=headers,
+        params={"process_id": process_id, "date": "2029-01-02"},
+    )
+    assert resolved.status_code == 200
+    assert resolved.json()["requires_coverage"] is False
+    assert resolved.json()["shifts"] == []
