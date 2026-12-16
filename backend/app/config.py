@@ -24,10 +24,35 @@ class Settings:
 
 
 def get_settings() -> Settings:
+    app_env = os.getenv("APP_ENV", "development").strip().lower()
+    if app_env not in {"development", "production"}:
+        raise ValueError("APP_ENV must be development or production")
+
+    database_url = os.getenv("DATABASE_URL", "sqlite:///./datastraw.db")
+    jwt_secret_key = os.getenv("JWT_SECRET_KEY", "")
     origins = os.getenv(
         "CORS_ORIGINS",
         "http://localhost:5173,http://127.0.0.1:5173",
     )
+    cors_origins = tuple(
+        origin.strip() for origin in origins.split(",") if origin.strip()
+    )
+    if app_env == "production":
+        if not database_url.lower().startswith(
+            ("postgres://", "postgresql://", "postgresql+psycopg://")
+        ):
+            raise ValueError("APP_ENV=production requires a PostgreSQL DATABASE_URL")
+        if len(jwt_secret_key.encode("utf-8")) < 32:
+            raise ValueError(
+                "APP_ENV=production requires a JWT_SECRET_KEY of at least 32 characters"
+            )
+        if not cors_origins or any(
+            not origin.lower().startswith("https://") for origin in cors_origins
+        ):
+            raise ValueError(
+                "APP_ENV=production requires HTTPS CORS_ORIGINS"
+            )
+
     access_token_expire_minutes = int(
         os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES", "30")
     )
@@ -44,13 +69,11 @@ def get_settings() -> Settings:
         raise ValueError("AI_TIMEOUT_SECONDS must be positive")
 
     return Settings(
-        database_url=os.getenv("DATABASE_URL", "sqlite:///./datastraw.db"),
-        jwt_secret_key=os.getenv("JWT_SECRET_KEY", ""),
+        database_url=database_url,
+        jwt_secret_key=jwt_secret_key,
         jwt_algorithm=os.getenv("JWT_ALGORITHM", "HS256"),
         access_token_expire_minutes=access_token_expire_minutes,
-        cors_origins=tuple(
-            origin.strip() for origin in origins.split(",") if origin.strip()
-        ),
+        cors_origins=cors_origins,
         smtp_host=os.getenv("SMTP_HOST", "").strip(),
         smtp_port=smtp_port,
         smtp_username=os.getenv("SMTP_USERNAME", ""),

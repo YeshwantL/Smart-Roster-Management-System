@@ -14,11 +14,11 @@ React, Vite, TypeScript, Tailwind CSS, FastAPI, SQLAlchemy 2, and Alembic. The a
 cd .\backend
 py -3 -m venv .venv
 .\.venv\Scripts\Activate.ps1
-python -m pip install -r requirements.txt
+python -m pip install -r requirements-dev.txt
 Copy-Item .env.example .env
 ```
 
-Set `JWT_SECRET_KEY` in `backend\.env` to a new random value before using authentication:
+Keep `APP_ENV=development` for local work. Set `JWT_SECRET_KEY` in `backend\.env` to a new random value before using authentication:
 
 ```powershell
 python -c "import secrets; print(secrets.token_urlsafe(48))"
@@ -140,6 +140,47 @@ Conflict explanations preserve the deterministic conflict separately from the op
 
 The dashboard reads published roster entries and stored coverage/conflict data from the same version. Filters accept month, date range, employee, pod, brand, process, search text, and sort order. Administrators and operations managers receive company-wide data; pod leads are scoped to their pod, and employees only see their own roster.
 
+## Architecture and data model
+
+The React single-page application calls a FastAPI JSON API. Routers enforce role and pod scope through shared dependencies; SQLAlchemy 2 models own persistence, Alembic owns schema changes, and service modules implement scheduling, validation, approvals, conflicts, notifications, and reporting. The API does not create schema on startup: apply Alembic migrations before serving traffic.
+
+Core tables are grouped by domain:
+
+| Domain | Main tables | Purpose |
+| --- | --- | --- |
+| Organization | `pods`, `brands`, `processes` | Pod ownership and the brand/process hierarchy |
+| People and access | `employees`, `employee_assignments` | Employee identity, role, pod, and effective-dated work eligibility |
+| Scheduling inputs | `operating_rules`, `operating_calendars`, `holidays`, `holiday_process_overrides`, `employee_availability`, `employee_schedule_exceptions`, `employee_weekly_offs`, `weekly_off_preferences`, `leaves`, `comp_off_records` | Coverage requirements and employee availability/preferences |
+| Roster lifecycle | `roster_versions`, `roster_entries`, `roster_conflicts`, `roster_edit_audits`, `roster_change_impacts` | Immutable draft/published versions, assignments, conflict state, change history, and regeneration queue |
+| Review and delivery | `roster_approvals`, `notifications` | Pod approval decisions, publication readiness, and persisted in-app alerts |
+
+Roster entries belong to a version and reference employee, process, brand, and operating rule. Foreign keys, unique constraints, and check constraints guard important relationships and time ranges. JSON columns hold solver diagnostics, coverage summaries, conflict evidence, and edit diffs; primary business records remain normalized.
+
+## Scheduling and conflict rules
+
+The CP-SAT solver builds candidate assignments from active effective-dated employee/process assignments, operating calendars, shifts, availability, holidays, leave, and weekly-off rules. Hard constraints enforce required coverage, staffing limits, eligibility, no overlapping shifts, and daily/weekly capacity. The objective balances workload and honors employee preferences as soft costs; it can produce up to three distinct alternatives and records solver status, diagnostics, and fairness measures. Infeasible rosters remain unpublished and are not represented as valid coverage.
+
+Conflict scans independently validate a saved roster against current rules. They persist fingerprinted hard-constraint violations and soft preference warnings, compute coverage impact, and rank backup candidates only after checking eligibility and capacity. Applying a backup or manual edit creates a new, unpublished version and sends it through the same review process. Approved leave and other scheduling changes create impact records; regeneration creates a review-required draft without silently changing the published schedule.
+
+## Authentication and authorization
+
+Sign-in returns a short-lived JWT bearer token. Passwords are stored as Argon2 hashes; the frontend holds the token in memory and does not persist it across reloads. Roles are `ADMIN`, `OPERATIONS_MANAGER`, `POD_LEAD`, and `EMPLOYEE`: managers have organization-wide scheduling and publication rights, Pod Leads review/manage only their pod, and employees can access their own permitted schedule workflows. API dependencies enforce access scope rather than relying on frontend visibility.
+
+## Production deployment (Render)
+
+Production mode refuses to start unless `DATABASE_URL` is PostgreSQL, `JWT_SECRET_KEY` is at least 32 characters, and every `CORS_ORIGINS` entry uses HTTPS. [render.yaml](./render.yaml) defines the API Docker service, static frontend, PostgreSQL, health check, origin configuration, and migration-before-deploy command. Render runs Alembic migrations before starting the API; it provides TLS for public service URLs. PostgreSQL is the durable store; the app does not depend on local filesystem state or a local SQLite database in production.
+
+An origin remote is configured, but no Render credentials or service configuration were available, so nothing has been deployed and no live URL is verified. To deploy:
+
+1. Push the committed repository to a Git provider connected to Render. The Render blueprint is at the project repository root; source folders are `backend\` and `frontend\`.
+2. In Render, create a Blueprint from that repository and select `render.yaml` at the repository root. Review the services before applying it.
+3. Use a paid PostgreSQL plan for production data. Render's free Postgres expires after 30 days; free web instances also sleep when idle. The configured low-cost paid API/database plans are intended for a small demo, not a high-availability deployment. Check current provider pricing and resource limits before provisioning.
+4. Confirm Render's actual service domains match the names in `CORS_ORIGINS` and `VITE_API_BASE_URL`. If a domain differs, change both values to the exact HTTPS origins, redeploy, and confirm the API health check responds successfully.
+5. Add optional SMTP, AI, or Google Sheets secrets in the Render dashboard only if those integrations are required. Never place credentials in the Blueprint or commit them.
+6. Verify migrations, login, a roster-generation/review flow, and CSV/Excel downloads against the deployed URL. Back up PostgreSQL and test restore before real operational use.
+
+For a manual deployment, build the backend with `backend\Dockerfile`, set `APP_ENV=production`, the managed PostgreSQL `DATABASE_URL`, a random `JWT_SECRET_KEY` of at least 32 characters, and exact HTTPS `CORS_ORIGINS`; run `python -m alembic upgrade head` as a release/pre-deploy step. Build the static frontend with `npm install && npm run build` and `VITE_API_BASE_URL=https://<api-host>`. Terminate HTTPS at the hosting provider or a trusted reverse proxy; do not expose the API over plain HTTP.
+
 ## Frontend setup
 
 In another PowerShell terminal:
@@ -161,4 +202,8 @@ From `backend\` with its virtual environment active:
 pytest
 ```
 
-The SQLite test database is in memory. PostgreSQL and Redis are not required to run the local starter or its test suite; Redis is not used.
+The SQLite test database is in memory. The migration chain can be checked against a fresh database with `python -m alembic upgrade head`; use a disposable PostgreSQL database to validate production-specific migrations before release. The frontend production build is `npm run build` from `frontend\`. PostgreSQL and Redis are not required for local unit/API tests; Redis is not used.
+
+## Assessment and submission materials
+
+See [docs/assessment.md](./docs/assessment.md) for the architecture note, eight assessment responses, a 3–5 minute demo script, deployment/submission checklist, and known limitations. The README in this checkout did not include a separate assessment questionnaire; the eight responses are mapped to the project's implemented architecture and should be reconciled with any external rubric wording.
