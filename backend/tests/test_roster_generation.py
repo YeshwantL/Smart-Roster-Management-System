@@ -65,12 +65,53 @@ def roster_system() -> Generator[tuple[TestClient, sessionmaker[Session]], None,
 
 
 def _admin_headers(client: TestClient) -> dict[str, str]:
+    return _login_headers(client, "admin@datastraw.test", "DemoAdmin!234")
+
+
+def _login_headers(
+    client: TestClient, email: str, password: str
+) -> dict[str, str]:
     response = client.post(
         "/api/auth/login",
-        json={"email": "admin@datastraw.test", "password": "DemoAdmin!234"},
+        json={"email": email, "password": password},
     )
     assert response.status_code == 200
     return {"Authorization": f"Bearer {response.json()['access_token']}"}
+
+
+def _approve_and_publish(
+    client: TestClient,
+    session_factory: sessionmaker[Session],
+    manager_headers: dict[str, str],
+    roster_id: str,
+) -> dict:
+    queue = client.get("/api/roster-approvals", headers=manager_headers)
+    assert queue.status_code == 200, queue.text
+    for approval in queue.json():
+        if approval["roster_version_id"] != roster_id or approval["status"] != "PENDING":
+            continue
+        with session_factory() as db:
+            lead = db.get(Employee, UUID(approval["reviewer_employee_id"]))
+            assert lead is not None
+            lead_email = lead.email
+        lead_headers = _login_headers(
+            client,
+            lead_email,
+            "DemoLead!234",
+        )
+        decision = client.post(
+            f"/api/roster-approvals/{approval['id']}/decision",
+            headers=lead_headers,
+            json={"decision": "APPROVE"},
+        )
+        assert decision.status_code == 200, decision.text
+
+    published = client.post(
+        f"/api/rosters/{roster_id}/select",
+        headers=manager_headers,
+    )
+    assert published.status_code == 200, published.text
+    return published.json()
 
 
 def _employee(session_factory: sessionmaker[Session], email: str) -> Employee:
@@ -202,6 +243,13 @@ def test_single_resource_approved_leave_fails_without_publishing(roster_system) 
     assert result["solver_status"] == "INFEASIBLE"
     assert result["is_published"] is False
     assert result["entry_count"] == 0
+    notifications = client.get("/api/notifications", headers=headers)
+    assert notifications.status_code == 200
+    assert any(
+        item["notification_type"] == "IMPORTANT_ROSTER_CONFLICT"
+        and item["data"]["roster_version_id"] == result["id"]
+        for item in notifications.json()["items"]
+    ), notifications.json()
     assert any(item["date"] == "2028-01-03" for item in result["diagnostics"])
     selection = client.post(
         f"/api/rosters/{result['id']}/select",
@@ -381,7 +429,7 @@ def test_overlapping_assignments_are_identified_as_capacity_conflicts(roster_sys
     assert result["is_published"] is False
 
 
-def test_valid_month_publishes_version_entries_and_coverage(roster_system) -> None:
+def test_valid_month_creates_review_draft_and_publishes_after_approval(roster_system) -> None:
     client, session_factory = roster_system
     headers = _admin_headers(client)
     employees = [
@@ -402,7 +450,8 @@ def test_valid_month_publishes_version_entries_and_coverage(roster_system) -> No
     list_response = client.get("/api/rosters", headers=headers)
 
     assert result["solver_status"] in {"OPTIMAL", "FEASIBLE"}
-    assert result["is_published"] is True
+    assert result["is_published"] is False
+    assert result["requires_review"] is True
     assert result["entry_count"] > 0
     assert detail_response.status_code == 200
     assert all(
@@ -413,6 +462,281 @@ def test_valid_month_publishes_version_entries_and_coverage(roster_system) -> No
     assert coverage_response.status_code == 200
     assert coverage_response.json()["met_requirements"] == coverage_response.json()["total_requirements"]
     assert any(item["id"] == result["id"] for item in list_response.json())
+    published = _approve_and_publish(
+        client, session_factory, headers, result["id"]
+    )
+    assert published["is_published"] is True
+
+
+def test_pod_approval_scope_transitions_and_notification_delivery(roster_system) -> None:
+    client, session_factory = roster_system
+    manager_headers = _login_headers(
+        client,
+        "operations@datastraw.test",
+        "DemoOps!234",
+    )
+    employee_one = _employee(session_factory, "employee01@datastraw.test")
+    employee_two = _employee(session_factory, "employee02@datastraw.test")
+    _, _ = _add_process(
+        session_factory,
+        "POD-APPROVAL-WORKFLOW",
+        [employee_one, employee_two],
+        minimum=2,
+    )
+
+    draft = _generate(client, manager_headers)
+    assert draft["is_published"] is False
+    assert draft["requires_review"] is True
+    approvals = client.get("/api/roster-approvals", headers=manager_headers)
+    assert approvals.status_code == 200, approvals.text
+    approvals_for_draft = [
+        item
+        for item in approvals.json()
+        if item["roster_version_id"] == draft["id"]
+    ]
+    assert len(approvals_for_draft) == 2
+    assert {item["status"] for item in approvals_for_draft} == {"PENDING"}
+
+    lead_one_headers = _login_headers(
+        client, "lead-01@datastraw.test", "DemoLead!234"
+    )
+    lead_two_headers = _login_headers(
+        client, "lead-02@datastraw.test", "DemoLead!234"
+    )
+    employee_headers = _login_headers(
+        client, employee_one.email, "DemoEmployee!234"
+    )
+    lead_one_queue = client.get(
+        "/api/roster-approvals", headers=lead_one_headers
+    )
+    assert lead_one_queue.status_code == 200
+    lead_one_items = [
+        item
+        for item in lead_one_queue.json()
+        if item["roster_version_id"] == draft["id"]
+    ]
+    assert len(lead_one_items) == 1
+    with session_factory() as db:
+        lead_one = db.query(Employee).filter_by(
+            email="lead-01@datastraw.test"
+        ).one()
+        lead_two = db.query(Employee).filter_by(
+            email="lead-02@datastraw.test"
+        ).one()
+    assert lead_one_items[0]["pod_id"] == str(lead_one.pod_id)
+    assert {
+        entry["employee_id"] for entry in lead_one_items[0]["entries"]
+    } == {str(employee_one.id)}
+    lead_notifications = client.get(
+        "/api/notifications", headers=lead_one_headers
+    ).json()
+    assert any(
+        item["notification_type"] == "ROSTER_REVIEW_REQUESTED"
+        and item["data"]["roster_version_id"] == draft["id"]
+        for item in lead_notifications["items"]
+    )
+
+    assert client.get(
+        "/api/roster-approvals", headers=employee_headers
+    ).status_code == 403
+    assert client.post(
+        f"/api/rosters/{draft['id']}/select",
+        headers=employee_headers,
+    ).status_code == 403
+    assert client.post(
+        f"/api/rosters/{draft['id']}/select",
+        headers=lead_one_headers,
+    ).status_code == 403
+    assert client.post(
+        f"/api/roster-approvals/{approvals_for_draft[0]['id']}/decision",
+        headers=manager_headers,
+        json={"decision": "APPROVE"},
+    ).status_code == 403
+
+    lead_two_approval = next(
+        item for item in approvals_for_draft
+        if item["pod_id"] == str(lead_two.pod_id)
+    )
+    wrong_pod_decision = client.post(
+        f"/api/roster-approvals/{lead_two_approval['id']}/decision",
+        headers=lead_one_headers,
+        json={"decision": "APPROVE"},
+    )
+    assert wrong_pod_decision.status_code == 404
+    assert client.post(
+        f"/api/rosters/{draft['id']}/select",
+        headers=manager_headers,
+    ).status_code == 409
+
+    lead_one_decision = client.post(
+        f"/api/roster-approvals/{lead_one_items[0]['id']}/decision",
+        headers=lead_one_headers,
+        json={"decision": "APPROVE"},
+    )
+    assert lead_one_decision.status_code == 200
+    assert lead_one_decision.json()["reviewed_at"] is not None
+    assert client.post(
+        f"/api/rosters/{draft['id']}/select",
+        headers=manager_headers,
+    ).status_code == 409
+    lead_two_decision = client.post(
+        f"/api/roster-approvals/{lead_two_approval['id']}/decision",
+        headers=lead_two_headers,
+        json={"decision": "APPROVE"},
+    )
+    assert lead_two_decision.status_code == 200
+    manager_notifications = client.get(
+        "/api/notifications", headers=manager_headers
+    ).json()
+    assert any(
+        item["notification_type"] == "ROSTER_READY_TO_PUBLISH"
+        and item["data"]["roster_version_id"] == draft["id"]
+        for item in manager_notifications["items"]
+    )
+
+    published = client.post(
+        f"/api/rosters/{draft['id']}/select",
+        headers=manager_headers,
+    )
+    assert published.status_code == 200, published.text
+    assert published.json()["is_published"] is True
+    history = client.get(
+        f"/api/rosters/{draft['id']}/approvals",
+        headers=manager_headers,
+    )
+    assert history.status_code == 200
+    assert {item["status"] for item in history.json()} == {"APPROVED"}
+    assert all(item["reviewed_at"] for item in history.json())
+
+    employee_notifications = client.get(
+        "/api/notifications", headers=employee_headers
+    )
+    assert employee_notifications.status_code == 200
+    notification = next(
+        item for item in employee_notifications.json()["items"]
+        if item["notification_type"] == "ROSTER_PUBLISHED"
+    )
+    assert employee_notifications.json()["unread_count"] == 1
+    assert client.post(
+        f"/api/notifications/{notification['id']}/read",
+        headers=lead_one_headers,
+    ).status_code == 404
+    marked_read = client.post(
+        f"/api/notifications/{notification['id']}/read",
+        headers=employee_headers,
+    )
+    assert marked_read.status_code == 200
+    assert marked_read.json()["read_at"] is not None
+    assert client.get(
+        "/api/notifications", headers=employee_headers
+    ).json()["unread_count"] == 0
+
+
+def test_pod_lead_can_request_changes_with_comment(roster_system) -> None:
+    client, session_factory = roster_system
+    manager_headers = _admin_headers(client)
+    employee = _employee(session_factory, "employee01@datastraw.test")
+    _add_process(session_factory, "POD-REQUEST-CHANGES", [employee])
+    draft = _generate(client, manager_headers)
+    approvals = client.get("/api/roster-approvals", headers=manager_headers).json()
+    approval = next(
+        item for item in approvals if item["roster_version_id"] == draft["id"]
+    )
+    lead_headers = _login_headers(
+        client,
+        "lead-01@datastraw.test",
+        "DemoLead!234",
+    )
+
+    missing_comment = client.post(
+        f"/api/roster-approvals/{approval['id']}/decision",
+        headers=lead_headers,
+        json={"decision": "REQUEST_CHANGES"},
+    )
+    assert missing_comment.status_code == 422
+    decision = client.post(
+        f"/api/roster-approvals/{approval['id']}/decision",
+        headers=lead_headers,
+        json={"decision": "REQUEST_CHANGES", "comment": "Review shift coverage"},
+    )
+    assert decision.status_code == 200
+    assert decision.json()["status"] == "CHANGES_REQUESTED"
+    assert decision.json()["comment"] == "Review shift coverage"
+    assert client.post(
+        f"/api/rosters/{draft['id']}/select",
+        headers=manager_headers,
+    ).status_code == 409
+
+
+def test_leave_decisions_create_and_deliver_notifications(roster_system) -> None:
+    client, _ = roster_system
+    employee_headers = _login_headers(
+        client,
+        "employee01@datastraw.test",
+        "DemoEmployee!234",
+    )
+    manager_headers = _admin_headers(client)
+    created = client.post(
+        "/api/leaves",
+        headers=employee_headers,
+        json={
+            "start_date": "2030-03-11",
+            "end_date": "2030-03-11",
+            "leave_type": "PLANNED",
+            "reason": "Fictional workflow test",
+        },
+    )
+    assert created.status_code == 201, created.text
+    leave_id = created.json()["id"]
+
+    manager_notifications = client.get(
+        "/api/notifications", headers=manager_headers
+    ).json()
+    assert any(
+        item["notification_type"] == "LEAVE_PENDING"
+        and item["data"]["leave_id"] == leave_id
+        for item in manager_notifications["items"]
+    )
+    approved = client.post(
+        f"/api/leaves/{leave_id}/decision",
+        headers=manager_headers,
+        json={"approved": True, "comment": "Approved for test"},
+    )
+    assert approved.status_code == 200
+    employee_notifications = client.get(
+        "/api/notifications", headers=employee_headers
+    ).json()
+    assert any(
+        item["notification_type"] == "LEAVE_DECISION"
+        and item["data"]["status"] == "APPROVED"
+        for item in employee_notifications["items"]
+    )
+
+    rejected_request = client.post(
+        "/api/leaves",
+        headers=employee_headers,
+        json={
+            "start_date": "2030-03-14",
+            "end_date": "2030-03-14",
+            "leave_type": "PLANNED",
+            "reason": "Another fictional workflow test",
+        },
+    )
+    assert rejected_request.status_code == 201
+    rejected = client.post(
+        f"/api/leaves/{rejected_request.json()['id']}/decision",
+        headers=manager_headers,
+        json={"approved": False, "comment": "Coverage is unavailable"},
+    )
+    assert rejected.status_code == 200
+    employee_notifications = client.get(
+        "/api/notifications", headers=employee_headers
+    ).json()
+    assert any(
+        item["notification_type"] == "LEAVE_DECISION"
+        and item["data"]["status"] == "REJECTED"
+        for item in employee_notifications["items"]
+    )
 
 
 def test_workload_objective_balances_coverage_across_pods(roster_system) -> None:
@@ -506,7 +830,8 @@ def test_alternatives_are_distinct_valid_and_manager_selectable(roster_system) -
     alternatives = result["alternatives"]
 
     assert len(alternatives) >= 3
-    assert result["selected_alternative_id"] == result["id"]
+    assert result["selected_alternative_id"] is None
+    assert all(not alternative["is_published"] for alternative in alternatives)
     signatures = []
     for alternative in alternatives:
         assert alternative["solver_status"] in {"OPTIMAL", "FEASIBLE"}
@@ -548,17 +873,18 @@ def test_alternatives_are_distinct_valid_and_manager_selectable(roster_system) -
         for signature in signatures
     ]
 
-    selected_id = next(
-        alternative["id"]
-        for alternative in alternatives
-        if alternative["id"] != result["selected_alternative_id"]
-    )
+    selected_id = alternatives[1]["id"]
     selection = client.post(
         f"/api/rosters/{selected_id}/select",
         headers=headers,
     )
     assert selection.status_code == 200
-    assert selection.json()["is_published"] is True, selection.json()
+    assert selection.json()["is_published"] is False, selection.json()
+    assert selection.json()["requires_review"] is True
+    published_roster = _approve_and_publish(
+        client, session_factory, headers, selected_id
+    )
+    assert published_roster["is_published"] is True
     listing = client.get("/api/rosters", headers=headers).json()
     published = [
         version for version in listing
@@ -618,7 +944,8 @@ def test_complete_development_seed_produces_three_valid_alternatives(client) -> 
     assert response.status_code == 200
     result = response.json()
     assert result["solver_status"] in {"OPTIMAL", "FEASIBLE"}, result
-    assert result["is_published"] is True
+    assert result["is_published"] is False
+    assert result["selected_alternative_id"] is None
     assert result["entry_count"] > 0
     assert result["diagnostics"] == []
     alternatives = result["alternatives"]
@@ -1028,6 +1355,9 @@ def test_dashboard_metrics_filters_and_role_scoping_use_published_roster(roster_
     )
     generated = _generate(client, headers)
     assert generated["solver_status"] in {"OPTIMAL", "FEASIBLE"}
+    generated = _approve_and_publish(
+        client, session_factory, headers, generated["id"]
+    )
 
     with session_factory.begin() as db:
         target_entry = db.query(RosterEntry).filter_by(
@@ -1182,6 +1512,9 @@ def test_manual_roster_edits_create_validated_versions_and_audit(roster_system) 
     ]
     _add_process(session_factory, "MANUAL-EDIT", employees)
     source = _generate(client, headers)
+    source = _approve_and_publish(
+        client, session_factory, headers, source["id"]
+    )
     assert source["is_published"] is True
     source_detail = client.get(
         f"/api/rosters/{source['id']}", headers=headers
@@ -1274,13 +1607,11 @@ def test_manual_roster_edits_create_validated_versions_and_audit(roster_system) 
     draft = removed.json()
     assert draft["entry_count"] == source["entry_count"]
 
-    published = client.post(
-        f"/api/rosters/{draft['id']}/select",
-        headers=headers,
+    published = _approve_and_publish(
+        client, session_factory, headers, draft["id"]
     )
-    assert published.status_code == 200, published.text
-    assert published.json()["is_published"] is True
-    assert published.json()["requires_review"] is False
+    assert published["is_published"] is True
+    assert published["requires_review"] is False
     history = client.get(
         f"/api/rosters/{draft['id']}/history", headers=headers
     )
@@ -1300,6 +1631,9 @@ def test_invalid_manual_edit_is_rejected_without_creating_a_version(roster_syste
     not_assigned = _employee(session_factory, "employee02@datastraw.test")
     _add_process(session_factory, "INVALID-MANUAL-EDIT", [employee])
     source = _generate(client, headers)
+    source = _approve_and_publish(
+        client, session_factory, headers, source["id"]
+    )
     source_detail = client.get(
         f"/api/rosters/{source['id']}", headers=headers
     ).json()
@@ -1337,6 +1671,9 @@ def test_approved_leave_recommends_draft_and_preserves_unaffected_assignments(ro
     ]
     _, process = _add_process(session_factory, "LEAVE-IMPACT", employees)
     source = _generate(client, headers)
+    source = _approve_and_publish(
+        client, session_factory, headers, source["id"]
+    )
     source_detail = client.get(
         f"/api/rosters/{source['id']}", headers=headers
     ).json()
@@ -1372,6 +1709,21 @@ def test_approved_leave_recommends_draft_and_preserves_unaffected_assignments(ro
         and entry["work_date"] == target["work_date"]
         and entry["process_id"] == str(process.id)
         for entry in impact["affected_entries"]
+    )
+    target_employee_email = next(
+        employee.email
+        for employee in employees
+        if str(employee.id) == target["employee_id"]
+    )
+    employee_headers = _login_headers(
+        client, target_employee_email, "DemoEmployee!234"
+    )
+    schedule_notifications = client.get(
+        "/api/notifications", headers=employee_headers
+    ).json()
+    assert any(
+        item["notification_type"] == "SCHEDULE_IMPACT"
+        for item in schedule_notifications["items"]
     )
 
     regeneration = client.post(
@@ -1418,6 +1770,9 @@ def test_availability_change_reports_affected_employee_and_process(roster_system
     ]
     _, process = _add_process(session_factory, "AVAILABILITY-IMPACT", employees)
     source = _generate(client, headers)
+    source = _approve_and_publish(
+        client, session_factory, headers, source["id"]
+    )
     detail = client.get(f"/api/rosters/{source['id']}", headers=headers).json()
     target = detail["entries"][0]
 
@@ -1461,6 +1816,9 @@ def test_assignment_and_operating_rule_changes_report_impacts(roster_system) -> 
     ]
     _, process = _add_process(session_factory, "RULE-ASSIGNMENT-IMPACT", employees[:2])
     source = _generate(client, headers)
+    source = _approve_and_publish(
+        client, session_factory, headers, source["id"]
+    )
 
     assignment = client.post(
         "/api/schedules/assignments",

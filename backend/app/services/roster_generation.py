@@ -1167,7 +1167,7 @@ def _persist_roster(
     generation_group_id: UUID | None = None,
     fairness_score: float | None = None,
     fairness_summary: dict[str, Any] | None = None,
-    publish: bool = True,
+    publish: bool = False,
 ) -> RosterVersion:
     coverage_summary = [
         requirement.coverage_record(
@@ -1235,7 +1235,7 @@ def generate_roster(
     month: int,
     generated_by_employee_id: UUID,
     *,
-    publish: bool = True,
+    publish: bool = False,
 ) -> RosterVersion:
     problem = _build_problem(db, year, month)
     version_number = (
@@ -1403,7 +1403,7 @@ def generate_roster_alternatives(
             generation_group_id=generation_group_id,
             fairness_score=score,
             fairness_summary=summary,
-            publish=index == 0,
+            publish=False,
         )
         versions.append(version)
     db.commit()

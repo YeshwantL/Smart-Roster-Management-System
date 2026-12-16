@@ -9,6 +9,13 @@ class Settings:
     jwt_algorithm: str
     access_token_expire_minutes: int
     cors_origins: tuple[str, ...]
+    smtp_host: str
+    smtp_port: int
+    smtp_username: str
+    smtp_password: str
+    smtp_from_email: str
+    smtp_use_tls: bool
+    smtp_timeout_seconds: int
 
 
 def get_settings() -> Settings:
@@ -21,6 +28,12 @@ def get_settings() -> Settings:
     )
     if access_token_expire_minutes < 1:
         raise ValueError("ACCESS_TOKEN_EXPIRE_MINUTES must be positive")
+    smtp_port = int(os.getenv("SMTP_PORT", "587"))
+    smtp_timeout_seconds = int(os.getenv("SMTP_TIMEOUT_SECONDS", "10"))
+    if not 1 <= smtp_port <= 65535:
+        raise ValueError("SMTP_PORT must be between 1 and 65535")
+    if smtp_timeout_seconds < 1:
+        raise ValueError("SMTP_TIMEOUT_SECONDS must be positive")
 
     return Settings(
         database_url=os.getenv("DATABASE_URL", "sqlite:///./datastraw.db"),
@@ -30,4 +43,12 @@ def get_settings() -> Settings:
         cors_origins=tuple(
             origin.strip() for origin in origins.split(",") if origin.strip()
         ),
+        smtp_host=os.getenv("SMTP_HOST", "").strip(),
+        smtp_port=smtp_port,
+        smtp_username=os.getenv("SMTP_USERNAME", ""),
+        smtp_password=os.getenv("SMTP_PASSWORD", ""),
+        smtp_from_email=os.getenv("SMTP_FROM_EMAIL", "").strip(),
+        smtp_use_tls=os.getenv("SMTP_USE_TLS", "true").lower()
+        in {"true", "1", "yes"},
+        smtp_timeout_seconds=smtp_timeout_seconds,
     )

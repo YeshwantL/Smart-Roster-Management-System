@@ -1,6 +1,6 @@
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, status
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -11,7 +11,10 @@ from app.models import (
     Employee,
     EmployeeRole,
     Process,
+    Pod,
     RosterChangeImpact,
+    RosterApproval,
+    RosterApprovalStatus,
     RosterConflict,
     RosterConflictSeverity,
     RosterConflictStatus,
@@ -45,6 +48,12 @@ from app.services.roster_conflicts import (
 from app.services.roster_editing import (
     RosterEditValidationError,
     apply_roster_edit,
+)
+from app.services.notifications import queue_notification_emails
+from app.services.roster_approvals import (
+    create_important_conflict_notifications,
+    create_roster_publication_notifications,
+    submit_roster_for_pod_review,
 )
 
 router = APIRouter(prefix="/api/rosters", tags=["rosters"])
@@ -119,12 +128,35 @@ def _detail_response(db: Session, roster: RosterVersion) -> RosterDetailResponse
 @router.post("/generate", response_model=RosterSummary)
 def generate_monthly_roster(
     payload: RosterGenerateInput,
+    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
     current_user: Employee = Depends(ROSTER_ACCESS),
 ) -> RosterSummary:
     roster = generate_roster(
-        db, payload.year, payload.month, current_user.id
+        db, payload.year, payload.month, current_user.id, publish=False
     )
+    notifications = []
+    conflicts = detect_roster_conflicts(db, roster)
+    notifications.extend(
+        create_important_conflict_notifications(db, roster, conflicts)
+    )
+    if roster.solver_status in {
+        RosterSolverStatus.OPTIMAL,
+        RosterSolverStatus.FEASIBLE,
+    } and all(item["covered"] for item in roster.coverage_summary):
+        try:
+            notifications.extend(
+                submit_roster_for_pod_review(db, roster, current_user.id)
+            )
+        except ValueError as exc:
+            db.rollback()
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=str(exc),
+            ) from exc
+    db.commit()
+    db.refresh(roster)
+    queue_notification_emails(background_tasks, db, notifications)
     return _summary(db, roster)
 
 
@@ -204,6 +236,7 @@ def list_pending_roster_impacts(
 @router.post("/{roster_id}/select", response_model=RosterSummary)
 def select_roster_alternative(
     roster_id: UUID,
+    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
     current_user: Employee = Depends(ROSTER_ACCESS),
 ) -> RosterSummary:
@@ -217,12 +250,13 @@ def select_roster_alternative(
             status_code=status.HTTP_409_CONFLICT,
             detail="This roster has hard-constraint violations and cannot be published.",
         )
-    if (
-        (
-            roster.generation_group_id is None
-            and not roster.requires_review
+    if roster.is_published:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This roster version is already published.",
         )
-        or roster.solver_status not in {
+    if (
+        roster.solver_status not in {
             RosterSolverStatus.OPTIMAL,
             RosterSolverStatus.FEASIBLE,
         }
@@ -231,6 +265,73 @@ def select_roster_alternative(
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail="Only valid roster versions can be selected",
+        )
+
+    if roster.generation_group_id is not None and not roster.requires_review:
+        another_submitted = db.scalar(
+            select(RosterVersion.id).where(
+                RosterVersion.generation_group_id == roster.generation_group_id,
+                RosterVersion.requires_review.is_(True),
+                RosterVersion.id != roster.id,
+            )
+        )
+        if another_submitted is not None:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Another alternative from this generation is already under pod review.",
+            )
+        notifications = create_important_conflict_notifications(
+            db, roster, conflicts
+        )
+        try:
+            notifications.extend(
+                submit_roster_for_pod_review(db, roster, current_user.id)
+            )
+        except ValueError as exc:
+            db.rollback()
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=str(exc),
+            ) from exc
+        db.commit()
+        db.refresh(roster)
+        queue_notification_emails(background_tasks, db, notifications)
+        return _summary(db, roster)
+
+    if not roster.requires_review:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This roster was not submitted for approval.",
+        )
+    approvals = db.scalars(
+        select(RosterApproval).where(RosterApproval.roster_version_id == roster.id)
+    ).all()
+    required_pod_ids = set(
+        db.scalars(
+            select(Employee.pod_id)
+            .join(RosterEntry, RosterEntry.employee_id == Employee.id)
+            .where(RosterEntry.roster_version_id == roster.id)
+            .distinct()
+        ).all()
+    )
+    approved_pod_ids: set[UUID] = set()
+    for approval in approvals:
+        if approval.status != RosterApprovalStatus.APPROVED:
+            continue
+        pod = db.get(Pod, approval.pod_id)
+        reviewer = db.get(Employee, approval.reviewer_employee_id)
+        if (
+            pod is not None
+            and reviewer is not None
+            and pod.lead_employee_id == approval.reviewer_employee_id
+            and reviewer.is_active
+            and reviewer.role == EmployeeRole.POD_LEAD
+        ):
+            approved_pod_ids.add(approval.pod_id)
+    if not required_pod_ids.issubset(approved_pod_ids):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="All assigned Pod Leads must approve this roster before publishing.",
         )
 
     previous_published = db.scalar(
@@ -260,8 +361,12 @@ def select_roster_alternative(
             changes={"published": True, "requires_review": False},
         )
     )
+    notifications = create_roster_publication_notifications(
+        db, roster, previous_published
+    )
     db.commit()
     db.refresh(roster)
+    queue_notification_emails(background_tasks, db, notifications)
     return _summary(db, roster)
 
 
@@ -269,6 +374,7 @@ def select_roster_alternative(
 def edit_roster(
     roster_id: UUID,
     payload: RosterEditInput,
+    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
     current_user: Employee = Depends(ROSTER_ACCESS),
 ) -> RosterDetailResponse:
@@ -277,6 +383,13 @@ def edit_roster(
         raise HTTPException(status_code=404, detail="Roster version not found")
     try:
         draft = apply_roster_edit(db, source, payload, current_user.id)
+        notifications = submit_roster_for_pod_review(db, draft, current_user.id)
+        conflicts = detect_roster_conflicts(db, draft)
+        notifications.extend(
+            create_important_conflict_notifications(db, draft, conflicts)
+        )
+        db.commit()
+        db.refresh(draft)
     except RosterEditValidationError as exc:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -284,6 +397,7 @@ def edit_roster(
         ) from exc
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    queue_notification_emails(background_tasks, db, notifications)
     return _detail_response(db, draft)
 
 
@@ -335,6 +449,7 @@ def get_roster_history(
 def regenerate_affected_roster(
     roster_id: UUID,
     payload: RosterRegenerationInput,
+    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
     current_user: Employee = Depends(ROSTER_ACCESS),
 ) -> RosterSummary:
@@ -363,7 +478,25 @@ def regenerate_affected_roster(
         current_user.id,
         publish=False,
     )
-    draft.requires_review = True
+    notifications = []
+    conflicts = detect_roster_conflicts(db, draft)
+    notifications.extend(
+        create_important_conflict_notifications(db, draft, conflicts)
+    )
+    if draft.solver_status in {
+        RosterSolverStatus.OPTIMAL,
+        RosterSolverStatus.FEASIBLE,
+    } and all(item["covered"] for item in draft.coverage_summary):
+        try:
+            notifications.extend(
+                submit_roster_for_pod_review(db, draft, current_user.id)
+            )
+        except ValueError as exc:
+            db.rollback()
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=str(exc),
+            ) from exc
     impact.status = (
         "REGENERATED"
         if draft.solver_status
@@ -387,6 +520,7 @@ def regenerate_affected_roster(
     )
     db.commit()
     db.refresh(draft)
+    queue_notification_emails(background_tasks, db, notifications)
     return _summary(db, draft)
 
 
@@ -431,6 +565,7 @@ def get_roster_coverage(
 )
 def scan_roster_conflicts(
     roster_id: UUID,
+    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
     _: Employee = Depends(ROSTER_ACCESS),
 ) -> list[RosterConflictResponse]:
@@ -438,7 +573,9 @@ def scan_roster_conflicts(
     if roster is None:
         raise HTTPException(status_code=404, detail="Roster version not found")
     conflicts = detect_roster_conflicts(db, roster)
+    notifications = create_important_conflict_notifications(db, roster, conflicts)
     db.commit()
+    queue_notification_emails(background_tasks, db, notifications)
     return conflicts
 
 
@@ -487,6 +624,7 @@ def resolve_roster_conflict(
     roster_id: UUID,
     conflict_id: UUID,
     payload: ResolveRosterConflictInput,
+    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
     current_user: Employee = Depends(ROSTER_ACCESS),
 ) -> RosterDetailResponse:
@@ -519,6 +657,13 @@ def resolve_roster_conflict(
     )
     try:
         draft = apply_roster_edit(db, roster, edit, current_user.id)
+        notifications = submit_roster_for_pod_review(db, draft, current_user.id)
+        conflicts = detect_roster_conflicts(db, draft)
+        notifications.extend(
+            create_important_conflict_notifications(db, draft, conflicts)
+        )
+        db.commit()
+        db.refresh(draft)
     except RosterEditValidationError as exc:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -529,4 +674,5 @@ def resolve_roster_conflict(
             status_code=status.HTTP_409_CONFLICT,
             detail=str(exc),
         ) from exc
+    queue_notification_emails(background_tasks, db, notifications)
     return _detail_response(db, draft)

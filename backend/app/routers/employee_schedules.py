@@ -1,6 +1,6 @@
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -37,6 +37,10 @@ from app.services.scheduling import (
     require_process_assignment,
 )
 from app.services.roster_impacts import record_roster_change_impact
+from app.services.notifications import (
+    create_schedule_impact_notifications,
+    queue_notification_emails,
+)
 
 router = APIRouter(prefix="/api/schedules", tags=["employee schedules"])
 MANAGER = require_roles(EmployeeRole.ADMIN, EmployeeRole.OPERATIONS_MANAGER)
@@ -72,6 +76,7 @@ def list_schedule_employees(
 )
 def create_employee_assignment(
     payload: EmployeeAssignmentInput,
+    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
     current_user: Employee = Depends(MANAGER),
 ) -> EmployeeAssignment:
@@ -93,7 +98,7 @@ def create_employee_assignment(
     assignment = EmployeeAssignment(**payload.model_dump())
     db.add(assignment)
     db.flush()
-    record_roster_change_impact(
+    impacts = record_roster_change_impact(
         db,
         change_type="EMPLOYEE_ASSIGNMENT_ADDED",
         source_record_id=assignment.id,
@@ -103,8 +108,10 @@ def create_employee_assignment(
         process_id=assignment.process_id,
         restrict_employee_to_coverage=False,
     )
+    notifications = create_schedule_impact_notifications(db, impacts)
     db.commit()
     db.refresh(assignment)
+    queue_notification_emails(background_tasks, db, notifications)
     return assignment
 
 
@@ -115,6 +122,7 @@ def create_employee_assignment(
 def update_employee_assignment(
     assignment_id: UUID,
     payload: EmployeeAssignmentInput,
+    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
     current_user: Employee = Depends(MANAGER),
 ) -> EmployeeAssignment:
@@ -137,7 +145,7 @@ def update_employee_assignment(
             status_code=status.HTTP_409_CONFLICT,
             detail="This employee already has an assignment for the process.",
         )
-    record_roster_change_impact(
+    impacts = record_roster_change_impact(
         db,
         change_type="EMPLOYEE_ASSIGNMENT_CHANGED",
         source_record_id=assignment.id,
@@ -150,7 +158,7 @@ def update_employee_assignment(
     )
     for key, value in payload.model_dump().items():
         setattr(assignment, key, value)
-    record_roster_change_impact(
+    impacts.extend(record_roster_change_impact(
         db,
         change_type="EMPLOYEE_ASSIGNMENT_CHANGED",
         source_record_id=assignment.id,
@@ -160,9 +168,11 @@ def update_employee_assignment(
         employee_id=assignment.employee_id,
         process_id=assignment.process_id,
         restrict_employee_to_coverage=False,
-    )
+    ))
+    notifications = create_schedule_impact_notifications(db, impacts)
     db.commit()
     db.refresh(assignment)
+    queue_notification_emails(background_tasks, db, notifications)
     return assignment
 
 
@@ -196,6 +206,7 @@ def list_availability(
 )
 def create_availability(
     payload: WeeklyAvailabilityInput,
+    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
     current_user: Employee = Depends(get_current_user),
 ) -> EmployeeAvailability:
@@ -211,7 +222,7 @@ def create_availability(
     availability = EmployeeAvailability(**payload.model_dump())
     db.add(availability)
     db.flush()
-    record_roster_change_impact(
+    impacts = record_roster_change_impact(
         db,
         change_type="EMPLOYEE_AVAILABILITY_CHANGED",
         source_record_id=availability.id,
@@ -219,14 +230,17 @@ def create_availability(
         employee_id=availability.employee_id,
         day_of_week=availability.day_of_week,
     )
+    notifications = create_schedule_impact_notifications(db, impacts)
     db.commit()
     db.refresh(availability)
+    queue_notification_emails(background_tasks, db, notifications)
     return availability
 
 
 @router.delete("/availability/{availability_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_availability(
     availability_id: UUID,
+    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
     current_user: Employee = Depends(get_current_user),
 ) -> None:
@@ -235,7 +249,7 @@ def delete_availability(
         raise HTTPException(status_code=404, detail="Availability record not found")
     employee = require_active_employee(db, availability.employee_id)
     require_employee_access(current_user, employee)
-    record_roster_change_impact(
+    impacts = record_roster_change_impact(
         db,
         change_type="EMPLOYEE_AVAILABILITY_CHANGED",
         source_record_id=availability.id,
@@ -243,8 +257,10 @@ def delete_availability(
         employee_id=availability.employee_id,
         day_of_week=availability.day_of_week,
     )
+    notifications = create_schedule_impact_notifications(db, impacts)
     db.delete(availability)
     db.commit()
+    queue_notification_emails(background_tasks, db, notifications)
 
 
 @router.get(
@@ -280,6 +296,7 @@ def list_schedule_exceptions(
 )
 def create_schedule_exception(
     payload: ScheduleExceptionInput,
+    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
     current_user: Employee = Depends(get_current_user),
 ) -> EmployeeScheduleException:
@@ -300,7 +317,7 @@ def create_schedule_exception(
     exception = EmployeeScheduleException(**payload.model_dump())
     db.add(exception)
     db.flush()
-    record_roster_change_impact(
+    impacts = record_roster_change_impact(
         db,
         change_type="EMPLOYEE_SCHEDULE_EXCEPTION_CHANGED",
         source_record_id=exception.id,
@@ -310,14 +327,17 @@ def create_schedule_exception(
         employee_id=exception.employee_id,
         process_id=exception.process_id,
     )
+    notifications = create_schedule_impact_notifications(db, impacts)
     db.commit()
     db.refresh(exception)
+    queue_notification_emails(background_tasks, db, notifications)
     return exception
 
 
 @router.delete("/exceptions/{exception_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_schedule_exception(
     exception_id: UUID,
+    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
     current_user: Employee = Depends(get_current_user),
 ) -> None:
@@ -326,7 +346,7 @@ def delete_schedule_exception(
         raise HTTPException(status_code=404, detail="Schedule exception not found")
     employee = require_active_employee(db, exception.employee_id)
     require_employee_access(current_user, employee)
-    record_roster_change_impact(
+    impacts = record_roster_change_impact(
         db,
         change_type="EMPLOYEE_SCHEDULE_EXCEPTION_CHANGED",
         source_record_id=exception.id,
@@ -336,8 +356,10 @@ def delete_schedule_exception(
         employee_id=exception.employee_id,
         process_id=exception.process_id,
     )
+    notifications = create_schedule_impact_notifications(db, impacts)
     db.delete(exception)
     db.commit()
+    queue_notification_emails(background_tasks, db, notifications)
 
 
 @router.get(
@@ -367,6 +389,7 @@ def list_weekly_offs(
 )
 def create_weekly_off(
     payload: EmployeeWeeklyOffInput,
+    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
     current_user: Employee = Depends(get_current_user),
 ) -> EmployeeWeeklyOff:
@@ -384,7 +407,7 @@ def create_weekly_off(
     db.add(weekly_off)
     db.flush()
     if weekly_off.is_active:
-        record_roster_change_impact(
+        impacts = record_roster_change_impact(
             db,
             change_type="EMPLOYEE_WEEKLY_OFF_CHANGED",
             source_record_id=weekly_off.id,
@@ -394,8 +417,12 @@ def create_weekly_off(
             employee_id=weekly_off.employee_id,
             day_of_week=weekly_off.day_of_week,
         )
+    else:
+        impacts = []
+    notifications = create_schedule_impact_notifications(db, impacts)
     db.commit()
     db.refresh(weekly_off)
+    queue_notification_emails(background_tasks, db, notifications)
     return weekly_off
 
 
@@ -406,6 +433,7 @@ def create_weekly_off(
 def update_weekly_off(
     weekly_off_id: UUID,
     payload: EmployeeWeeklyOffInput,
+    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
     current_user: Employee = Depends(get_current_user),
 ) -> EmployeeWeeklyOff:
@@ -414,16 +442,19 @@ def update_weekly_off(
         raise HTTPException(status_code=404, detail="Weekly-off record not found")
     employee = require_active_employee(db, payload.employee_id)
     require_employee_access(current_user, employee)
+    impacts = []
     if weekly_off.is_active:
-        record_roster_change_impact(
-            db,
-            change_type="EMPLOYEE_WEEKLY_OFF_CHANGED",
-            source_record_id=weekly_off.id,
-            changed_by_employee_id=current_user.id,
-            start_date=weekly_off.effective_from,
-            end_date=weekly_off.effective_to,
-            employee_id=weekly_off.employee_id,
-            day_of_week=weekly_off.day_of_week,
+        impacts.extend(
+            record_roster_change_impact(
+                db,
+                change_type="EMPLOYEE_WEEKLY_OFF_CHANGED",
+                source_record_id=weekly_off.id,
+                changed_by_employee_id=current_user.id,
+                start_date=weekly_off.effective_from,
+                end_date=weekly_off.effective_to,
+                employee_id=weekly_off.employee_id,
+                day_of_week=weekly_off.day_of_week,
+            )
         )
     if payload.is_active:
         ensure_employee_weekly_off_no_overlap(
@@ -437,18 +468,22 @@ def update_weekly_off(
     for key, value in payload.model_dump().items():
         setattr(weekly_off, key, value)
     if weekly_off.is_active:
-        record_roster_change_impact(
-            db,
-            change_type="EMPLOYEE_WEEKLY_OFF_CHANGED",
-            source_record_id=weekly_off.id,
-            changed_by_employee_id=current_user.id,
-            start_date=weekly_off.effective_from,
-            end_date=weekly_off.effective_to,
-            employee_id=weekly_off.employee_id,
-            day_of_week=weekly_off.day_of_week,
+        impacts.extend(
+            record_roster_change_impact(
+                db,
+                change_type="EMPLOYEE_WEEKLY_OFF_CHANGED",
+                source_record_id=weekly_off.id,
+                changed_by_employee_id=current_user.id,
+                start_date=weekly_off.effective_from,
+                end_date=weekly_off.effective_to,
+                employee_id=weekly_off.employee_id,
+                day_of_week=weekly_off.day_of_week,
+            )
         )
+    notifications = create_schedule_impact_notifications(db, impacts)
     db.commit()
     db.refresh(weekly_off)
+    queue_notification_emails(background_tasks, db, notifications)
     return weekly_off
 
 

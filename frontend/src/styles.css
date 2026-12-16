@@ -57,6 +57,22 @@ a { color: inherit; text-decoration: none; }
 .connection-status.offline .status-dot { background: #df706a; }
 .icon-button { position: relative; border: 0; background: none; color: #777f78; font-size: 17px; }
 .notification-dot { position: absolute; top: 3px; right: 2px; width: 5px; height: 5px; border: 1px solid white; border-radius: 50%; background: #e58b70; }
+.notification-control { position: relative; }
+.notification-count { position: absolute; top: -5px; right: -9px; min-width: 16px; padding: 2px 4px; border-radius: 10px; background: #d97767; color: #fff; font-size: 8px; line-height: 1.2; text-align: center; }
+.notification-panel { position: absolute; top: 36px; right: -28px; z-index: 5; width: min(390px, calc(100vw - 28px)); max-height: min(580px, calc(100vh - 90px)); overflow: hidden; border: 1px solid #e5eae5; border-radius: 10px; background: #fff; box-shadow: 0 14px 40px #26372a24; color: #38423a; }
+.notification-panel-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px; border-bottom: 1px solid #edf0ed; }
+.notification-panel-header > div { display: grid; gap: 4px; }
+.notification-panel-header strong { font-size: 12px; }
+.notification-panel-header span { color: #89928a; font-size: 9px; }
+.notification-list { max-height: 480px; overflow-y: auto; }
+.notification-item { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; padding: 12px 14px; border-bottom: 1px solid #f0f2f0; }
+.notification-item.unread { background: #f7fbf8; }
+.notification-item > div { display: grid; gap: 5px; }
+.notification-item strong { color: #48534a; font-size: 10px; }
+.notification-item p { margin: 0; color: #6f7a71; font-size: 9px; line-height: 1.45; }
+.notification-item time { color: #9aa29b; font-size: 8px; }
+.notification-item > .inline-action { flex: 0 0 auto; }
+.notification-error { padding: 9px 14px; color: #a64e47; font-size: 9px; }
 .topbar-avatar { width: 29px; height: 29px; }
 .page-content { max-width: 1440px; margin: 0 auto; padding: 34px 37px 20px; }
 .welcome-row { display: flex; align-items: center; justify-content: space-between; margin-bottom: 25px; }
@@ -202,6 +218,21 @@ h1 span { color: #e7ae54; font-size: 20px; }
 .approval-actions { display: flex; flex: 0 0 auto; gap: 7px; }
 .approval-actions .primary-button { padding: 8px 10px; font-size: 9px; }
 .approval-actions .secondary-button { padding: 7px 9px; }
+.roster-approval-section { margin-bottom: 15px; }
+.roster-approval-card { padding: 13px 0; border-top: 1px solid #edf0ed; }
+.roster-approval-card-header { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.roster-approval-card-header > div { display: grid; gap: 4px; }
+.roster-approval-card-header strong { color: #48534a; font-size: 10px; }
+.roster-approval-card-header span:not(.status-pill) { color: #8b948c; font-size: 9px; }
+.roster-approval-shifts { display: grid; gap: 5px; margin: 10px 0; }
+.roster-approval-shift { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 5px 12px; padding: 8px; border-radius: 5px; background: #f8faf8; }
+.roster-approval-shift strong { color: #556057; font-size: 9px; }
+.roster-approval-shift span { color: #7f8981; font-size: 8px; }
+.roster-approval-actions { display: grid; gap: 8px; }
+.roster-approval-actions > label { display: grid; gap: 5px; color: #59645b; font-size: 9px; font-weight: 620; }
+.roster-approval-actions textarea { min-height: 54px; resize: vertical; padding: 8px; border: 1px solid #e1e7e1; border-radius: 6px; font: inherit; font-size: 10px; }
+.roster-approval-history { align-items: flex-start; }
+.roster-pod-approval-status { color: #788178; font-size: 9px; }
 .roster-generate-button { min-width: 137px; justify-content: center; min-height: 38px; }
 .roster-generate-button:disabled { cursor: wait; opacity: .7; }
 .roster-controls { display: grid; grid-template-columns: repeat(5, minmax(120px, 1fr)); gap: 12px; margin-bottom: 15px; }
@@ -382,6 +413,8 @@ h1 span { color: #e7ae54; font-size: 20px; }
   .topbar { height: 52px; padding: 0 16px; }
   .topbar-actions { gap: 10px; }
   .connection-status, .icon-button { display: none; }
+  .notification-control .icon-button { display: block; }
+  .notification-panel { right: -90px; }
   .page-content { padding: 25px 15px 18px; }
   .welcome-row { align-items: flex-start; gap: 12px; }
   h1 { font-size: 21px; }
@@ -401,6 +434,8 @@ h1 span { color: #e7ae54; font-size: 20px; }
   .weekday-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .management-card { padding: 13px; }
   .approval-row { align-items: flex-start; flex-direction: column; }
+  .roster-approval-card-header { align-items: flex-start; }
+  .roster-approval-shift { align-items: flex-start; flex-direction: column; }
   .roster-controls { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .roster-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .roster-assignment-form { grid-template-columns: 1fr; }

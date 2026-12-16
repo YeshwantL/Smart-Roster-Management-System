@@ -13,6 +13,7 @@ import {
   type RosterEditAudit,
   type RosterEntry,
   type RosterGenerationResponse,
+  type RosterApprovalRecord,
   type RosterSummary,
 } from "./api";
 
@@ -43,6 +44,7 @@ function RosterGeneration({ token, user }: { token: string; user: CurrentUser })
   const [alternatives, setAlternatives] = useState<RosterSummary[]>([]);
   const [changeImpacts, setChangeImpacts] = useState<RosterChangeImpact[]>([]);
   const [history, setHistory] = useState<RosterEditAudit[]>([]);
+  const [rosterApprovals, setRosterApprovals] = useState<RosterApprovalRecord[]>([]);
   const [employees, setEmployees] = useState<EmployeeChoice[]>([]);
   const [processes, setProcesses] = useState<ProcessChoice[]>([]);
   const [holidays, setHolidays] = useState<Holiday[]>([]);
@@ -113,17 +115,23 @@ function RosterGeneration({ token, user }: { token: string; user: CurrentUser })
       setRoster(null);
       setCoverage(null);
       setHistory([]);
+      setRosterApprovals([]);
       return;
     }
     try {
-      const [detail, coverageData, historyRows] = await Promise.all([
+      const [detail, coverageData, historyRows, approvalRows] = await Promise.all([
         apiRequest<RosterDetail>(token, `/api/rosters/${selectedRosterId}`),
         apiRequest<RosterCoverage>(token, `/api/rosters/${selectedRosterId}/coverage`),
         apiRequest<RosterEditAudit[]>(token, `/api/rosters/${selectedRosterId}/history`),
+        apiRequest<RosterApprovalRecord[]>(
+          token,
+          `/api/rosters/${selectedRosterId}/approvals`,
+        ),
       ]);
       setRoster(detail ?? null);
       setCoverage(coverageData ?? null);
       setHistory(historyRows ?? []);
+      setRosterApprovals(approvalRows ?? []);
     } catch (requestError) {
       setError(requestError instanceof Error ? requestError.message : "Unable to load this roster");
     }
@@ -198,11 +206,12 @@ function RosterGeneration({ token, user }: { token: string; user: CurrentUser })
       setAlternatives((current) =>
         current.map((alternative) => ({
           ...alternative,
-          is_published: alternative.id === rosterId,
+          requires_review: alternative.id === rosterId,
         })),
       );
       setSelectedRosterId(rosterId);
       await loadReferenceData();
+      setNotice(`Version ${selected.version_number} was submitted for Pod Lead review.`);
     } catch (requestError) {
       setError(requestError instanceof Error ? requestError.message : "Unable to select this roster");
     } finally {
@@ -251,7 +260,7 @@ function RosterGeneration({ token, user }: { token: string; user: CurrentUser })
       setCoverage(updatedCoverage ?? null);
       await loadReferenceData();
       setSelectedRosterId(updated.id);
-      setNotice(`Saved version ${updated.version_number} as a draft for manager review.`);
+      setNotice(`Saved version ${updated.version_number} and submitted it for Pod Lead review.`);
     } catch (requestError) {
       setError(requestError instanceof Error ? requestError.message : "Unable to apply roster edit");
     } finally {
@@ -279,7 +288,11 @@ function RosterGeneration({ token, user }: { token: string; user: CurrentUser })
       );
       setHistory(historyRows ?? []);
       setSelectedRosterId(published.id);
-      setNotice(`Version ${published.version_number} was reviewed and published.`);
+      setNotice(
+        published.is_published
+          ? `Version ${published.version_number} was reviewed and published.`
+          : `Version ${published.version_number} was submitted for Pod Lead review.`,
+      );
     } catch (requestError) {
       setError(requestError instanceof Error ? requestError.message : "Unable to publish roster");
     } finally {
@@ -328,6 +341,12 @@ function RosterGeneration({ token, user }: { token: string; user: CurrentUser })
   const selectedProcess = processes.find((process) => process.id === selectedProcessId);
   const selectedVersionChoices = versions.filter(
     (version) => version.month === month && version.year === year,
+  );
+  const allPodApprovalsComplete = rosterApprovals.every(
+    (approval) => approval.status === "APPROVED",
+  );
+  const changesWereRequested = rosterApprovals.some(
+    (approval) => approval.status === "CHANGES_REQUESTED",
   );
   const currentAlternativeGroup = roster?.generation_group_id;
   const storedAlternatives = currentAlternativeGroup
@@ -471,8 +490,14 @@ function RosterGeneration({ token, user }: { token: string; user: CurrentUser })
                     {roster.is_published
                       ? `Version ${roster.version_number} is published.`
                       : roster.requires_review
-                        ? `Version ${roster.version_number} is a draft awaiting manager review.`
-                        : "No roster was published. Review the coverage conflicts below."}
+                        ? allPodApprovalsComplete
+                          ? `Version ${roster.version_number} has all pod approvals and is awaiting final manager publication.`
+                          : changesWereRequested
+                            ? `A Pod Lead requested changes to version ${roster.version_number}. Create a revised draft for another review.`
+                            : `Version ${roster.version_number} is awaiting Pod Lead review.`
+                        : roster.generation_group_id
+                          ? "A valid alternative is ready. Send an option to the Pod Leads for review."
+                          : "No roster was published. Review the coverage conflicts below."}
                     {" "}Solved in {roster.solver_wall_time_seconds.toFixed(2)} seconds.
                   </p>
                 </div>
@@ -480,11 +505,24 @@ function RosterGeneration({ token, user }: { token: string; user: CurrentUser })
                   <button
                     className="primary-button review-roster-button"
                     type="button"
-                    disabled={Boolean(selectingAlternativeId)}
+                    disabled={Boolean(selectingAlternativeId) || !allPodApprovalsComplete}
                     onClick={() => void publishDraft()}
                   >
-                    {selectingAlternativeId === roster.id ? "Publishing…" : "Review & publish draft"}
+                    {selectingAlternativeId === roster.id
+                      ? "Publishing…"
+                      : allPodApprovalsComplete
+                        ? "Review & publish roster"
+                        : "Awaiting Pod Lead approvals"}
                   </button>
+                )}
+                {roster.requires_review && (
+                  <span className="roster-pod-approval-status">
+                    {rosterApprovals.length === 0
+                      ? "No pod schedules require review"
+                      : rosterApprovals.map((approval) => (
+                        `${approval.pod_name}: ${approval.status.replaceAll("_", " ")}`
+                      )).join(" · ")}
+                  </span>
                 )}
                 <span className={`status-pill ${roster.is_published ? "approved" : "rejected"}`}>
                   {roster.is_published ? "Published" : "Not published"}
@@ -504,7 +542,7 @@ function RosterGeneration({ token, user }: { token: string; user: CurrentUser })
               <div className="management-toolbar">
                 <div>
                   <h2>Alternative roster comparison</h2>
-                  <p>Only solver-validated schedules are listed. Select one to publish it.</p>
+                  <p>Only solver-validated schedules are listed. Submit one for Pod Lead review.</p>
                 </div>
                 <span className="status-pill approved">
                   {comparisonAlternatives.length} valid option(s)
@@ -519,15 +557,17 @@ function RosterGeneration({ token, user }: { token: string; user: CurrentUser })
                 {comparisonAlternatives.map((alternative, index) => {
                   const breakdown = alternative.fairness_summary?.score_breakdown ?? {};
                   const weights = alternative.fairness_summary?.score_weights ?? {};
+                  const submittedForReview = alternative.requires_review;
+                  const selectedOption = alternative.is_published || submittedForReview;
                   return (
-                    <article className={`alternative-card${alternative.is_published ? " selected" : ""}`} key={alternative.id}>
+                    <article className={`alternative-card${selectedOption ? " selected" : ""}`} key={alternative.id}>
                       <div className="alternative-card-heading">
                         <div>
                           <span className="eyebrow">OPTION {index + 1} · VERSION {alternative.version_number}</span>
                           <h3>{alternative.fairness_score?.toFixed(1) ?? "—"}<small>/100</small></h3>
                         </div>
-                        <span className={`status-pill ${alternative.is_published ? "approved" : "neutral"}`}>
-                          {alternative.is_published ? "Selected" : alternative.solver_status}
+                        <span className={`status-pill ${selectedOption ? "approved" : "neutral"}`}>
+                          {alternative.is_published ? "Published" : submittedForReview ? "In pod review" : alternative.solver_status}
                         </span>
                       </div>
                       <p className="alternative-explanation">
@@ -545,12 +585,16 @@ function RosterGeneration({ token, user }: { token: string; user: CurrentUser })
                         {Number(alternative.fairness_summary?.difference_count_from_best ?? 0)} assignment changes vs. top-scoring option
                       </p>
                       <button
-                        className={alternative.is_published ? "secondary-button" : "primary-button"}
+                        className={selectedOption ? "secondary-button" : "primary-button"}
                         type="button"
-                        disabled={alternative.is_published || Boolean(selectingAlternativeId)}
+                        disabled={selectedOption || Boolean(selectingAlternativeId)}
                         onClick={() => void selectAlternative(alternative.id)}
                       >
-                        {selectingAlternativeId === alternative.id ? "Selecting…" : alternative.is_published ? "Currently selected" : "Select this roster"}
+                        {selectingAlternativeId === alternative.id
+                          ? "Submitting…"
+                          : selectedOption
+                            ? alternative.is_published ? "Published" : "Submitted for review"
+                            : "Send for Pod Lead review"}
                       </button>
                     </article>
                   );

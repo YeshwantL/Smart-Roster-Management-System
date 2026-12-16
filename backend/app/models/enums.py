@@ -69,3 +69,9 @@ class RosterConflictSeverity(str, Enum):
 class RosterConflictStatus(str, Enum):
     OPEN = "OPEN"
     RESOLVED = "RESOLVED"
+
+
+class RosterApprovalStatus(str, Enum):
+    PENDING = "PENDING"
+    APPROVED = "APPROVED"
+    CHANGES_REQUESTED = "CHANGES_REQUESTED"

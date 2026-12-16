@@ -1,6 +1,8 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { getCurrentUser, login, type CurrentUser } from "./api";
 import DashboardViews from "./DashboardViews";
+import NotificationPanel from "./NotificationPanel";
+import RosterApprovalWorkflow from "./RosterApprovalWorkflow";
 import RosterConflicts from "./RosterConflicts";
 import RosterGeneration from "./RosterGeneration";
 import SchedulingManagement from "./SchedulingManagement";
@@ -221,7 +223,7 @@ function Dashboard({ token, user, onLogout }: DashboardProps) {
               <span className="status-dot" />
               {health === "checking" ? "Connecting…" : health === "online" ? "System online" : "API offline"}
             </div>
-            <button className="icon-button" aria-label="Notifications">♧<span className="notification-dot" /></button>
+            <NotificationPanel token={token} />
             <span className="role-badge">{roleLabel}</span>
             <span className="topbar-avatar" title={`${user.full_name} · ${roleLabel}`}>{initials}</span>
             <button className="logout-topbar" onClick={onLogout}>Sign out</button>
@@ -249,17 +251,28 @@ function Dashboard({ token, user, onLogout }: DashboardProps) {
             <RosterGeneration token={token} user={user} />
           ) : activePage === "conflicts" && canGenerateRoster ? (
             <RosterConflicts token={token} user={user} />
+          ) : activePage === "approvals" ? (
+            <>
+              {user.role !== "EMPLOYEE" && (
+                <RosterApprovalWorkflow token={token} user={user} />
+              )}
+              <SchedulingManagement
+                token={token}
+                user={user}
+                initialPanel="approvals"
+              />
+            </>
           ) : (
             <SchedulingManagement
               token={token}
               user={user}
-              initialPanel={activePage === "availability"
-                ? "availability"
-                : activePage === "leave"
-                  ? "leave"
-                  : activePage === "approvals"
-                    ? "approvals"
-                    : "calendars"}
+              initialPanel={
+                activePage === "availability"
+                  ? "availability"
+                  : activePage === "leave"
+                    ? "leave"
+                    : "calendars"
+              }
             />
           )}
         </div>

@@ -1,4 +1,5 @@
 from app.models.base import Base
+from app.models.approval import RosterApproval
 from app.models.calendar import (
     Holiday,
     HolidayProcessOverride,
@@ -14,6 +15,7 @@ from app.models.enums import (
     RosterConflictSeverity,
     RosterConflictStatus,
     RosterConflictType,
+    RosterApprovalStatus,
     RosterEntryStatus,
     RosterSolverStatus,
 )
@@ -35,6 +37,7 @@ from app.models.roster import (
     RosterEntry,
     RosterVersion,
 )
+from app.models.notification import InAppNotification
 
 __all__ = [
     "Base",
@@ -59,6 +62,8 @@ __all__ = [
     "Process",
     "RosterEntry",
     "RosterEntryStatus",
+    "RosterApproval",
+    "RosterApprovalStatus",
     "RosterConflict",
     "RosterChangeImpact",
     "RosterEditAudit",
@@ -68,4 +73,5 @@ __all__ = [
     "RosterSolverStatus",
     "RosterVersion",
     "WeeklyOffPreference",
+    "InAppNotification",
 ]

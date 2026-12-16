@@ -26,6 +26,11 @@ python -c "import secrets; print(secrets.token_urlsafe(48))"
 
 Copy the printed value into `.env`; do not commit `.env` or use development credentials outside local development.
 
+SMTP email delivery is optional. Configure `SMTP_HOST`, `SMTP_PORT`,
+`SMTP_USERNAME`, `SMTP_PASSWORD`, `SMTP_FROM_EMAIL`, and `SMTP_USE_TLS` to
+enable email copies of notifications. In-app notifications remain available
+through the API when SMTP is not configured or unavailable.
+
 Database configuration uses `DATABASE_URL`. The supplied `.env.example` selects SQLite at `sqlite:///./datastraw.db`. For PostgreSQL, replace it with a SQLAlchemy URL such as `postgresql+psycopg://user:password@localhost:5432/datastraw`; install and start PostgreSQL separately. The application uses the same models and session dependency for either database.
 
 Run migrations and seed the development data:
@@ -89,7 +94,12 @@ Key API routes:
 | `/api/leaves`, `/api/leaves/{leave_id}/decision` | Request, list, approve, or reject leave |
 | `/api/comp-offs` | List employee comp-off records or create records as a manager |
 | `POST /api/rosters/generate-alternatives` | Generate and score up to three distinct valid rosters |
-| `POST /api/rosters/{roster_id}/select` | Select and publish a valid roster alternative |
+| `POST /api/rosters/{roster_id}/select` | Submit an alternative for pod review or publish after approvals |
+| `GET /api/roster-approvals` | View pod-scoped approval queue and decision history |
+| `POST /api/roster-approvals/{approval_id}/decision` | Pod Lead approval or change request |
+| `GET /api/rosters/{roster_id}/approvals` | View roster approval history and timestamps |
+| `GET /api/notifications` | Retrieve in-app notifications and unread count |
+| `POST /api/notifications/{notification_id}/read`, `/api/notifications/read-all` | Mark notifications as read |
 | `GET /api/rosters`, `/api/rosters/{roster_id}`, `/api/rosters/{roster_id}/coverage` | List versions, inspect entries, and review coverage |
 | `POST /api/rosters/{roster_id}/edits` | Assign, replace, or remove entries in a validated, unpublished draft |
 | `GET /api/rosters/{roster_id}/history` | Inspect version edit and publication audit history |
@@ -100,7 +110,9 @@ Key API routes:
 | `POST /api/rosters/{roster_id}/conflicts/{conflict_id}/resolve` | Revalidate a selected backup into a review-required draft |
 | `GET /api/dashboard?year=YYYY&month=M` | Role-scoped live roster entries, metrics, workload/coverage summaries, and unresolved conflicts |
 
-Roster generation uses hard coverage/capacity constraints and soft fairness objectives. Alternative scores expose weekly-off, working-day, workload, weekend, holiday, shift, preference, and coverage measures. Only feasible rosters can be selected; roster editing, publication, and conflict management are restricted to administrators and operations managers. Manual edits and backup recommendations create separate versions, validate hard constraints, and require manager review before publication. Leave approvals, availability, assignment, weekly-off, holiday, and operating-rule changes create impact recommendations without silently modifying published entries. Regeneration retains the published roster as the continuity reference and creates a review-required draft. Process assignments have effective dates; legacy assignments migrate with a start date of `1900-01-01`.
+Roster generation uses hard coverage/capacity constraints and soft fairness objectives. Alternative scores expose weekly-off, working-day, workload, weekend, holiday, shift, preference, and coverage measures. Generation creates an unpublished draft. Each Pod Lead reviews only the shifts for their own pod; an Operations Manager can publish only after all assigned pods approve. A Pod Lead may request changes with a required comment. Approval decisions and publication are timestamped in the roster history. Employees see only published schedules relevant to them.
+
+Roster editing, publication, and conflict management are restricted to administrators and operations managers. Manual edits and backup recommendations create separate versions, validate hard constraints, and enter the same pod-review workflow. Leave decisions, availability and schedule changes, and important conflicts create in-app notifications; the authenticated notification API is polled by the frontend because no WebSocket service is configured. Optional SMTP delivery does not affect in-app notification persistence. Leave approvals, availability, assignment, weekly-off, holiday, and operating-rule changes create impact recommendations without silently modifying published entries. Regeneration retains the published roster as the continuity reference and creates a review-required draft. Process assignments have effective dates; legacy assignments migrate with a start date of `1900-01-01`.
 
 The dashboard reads published roster entries and stored coverage/conflict data from the same version. Filters accept month, date range, employee, pod, brand, process, search text, and sort order. Administrators and operations managers receive company-wide data; pod leads are scoped to their pod, and employees only see their own roster.
 

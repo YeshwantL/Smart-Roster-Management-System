@@ -19,6 +19,8 @@ from app.models import (
     LeaveStatus,
     Pod,
     Process,
+    RosterApproval,
+    RosterApprovalStatus,
     RosterConflict,
     RosterConflictStatus,
     RosterEntry,
@@ -368,6 +370,28 @@ def get_dashboard_data(
             .join(Employee, Employee.id == Leave.employee_id)
             .where(*leave_filter, Leave.status == LeaveStatus.PENDING)
         ) or 0
+        if current_user.role in {
+            EmployeeRole.ADMIN,
+            EmployeeRole.OPERATIONS_MANAGER,
+            EmployeeRole.POD_LEAD,
+        }:
+            roster_approval_query = (
+                select(func.count(RosterApproval.id))
+                .join(
+                    RosterVersion,
+                    RosterVersion.id == RosterApproval.roster_version_id,
+                )
+                .where(
+                    RosterApproval.status == RosterApprovalStatus.PENDING,
+                    RosterVersion.year == year,
+                    RosterVersion.month == month,
+                )
+            )
+            if current_user.role == EmployeeRole.POD_LEAD:
+                roster_approval_query = roster_approval_query.where(
+                    RosterApproval.reviewer_employee_id == current_user.id
+                )
+            pending_approvals += db.scalar(roster_approval_query) or 0
     else:
         employees_on_leave = 0
         pending_approvals = 0

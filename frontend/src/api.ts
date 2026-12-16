@@ -200,6 +200,58 @@ export interface RosterEditAudit {
   created_at: string;
 }
 
+export type RosterApprovalStatus = "PENDING" | "APPROVED" | "CHANGES_REQUESTED";
+
+export interface PodRosterEntry {
+  id: string;
+  employee_id: string;
+  employee_name: string;
+  work_date: string;
+  brand_id: string;
+  brand_name: string;
+  process_id: string;
+  process_name: string;
+  shift_code: string;
+  start_time: string;
+  end_time: string;
+}
+
+export interface RosterApprovalRecord {
+  id: string;
+  roster_version_id: string;
+  year: number;
+  month: number;
+  version_number: number;
+  pod_id: string;
+  pod_name: string;
+  reviewer_employee_id: string;
+  reviewer_name: string;
+  status: RosterApprovalStatus;
+  requested_at: string;
+  reviewed_at: string | null;
+  reviewed_by_name: string | null;
+  comment: string;
+}
+
+export interface RosterApprovalQueueItem extends RosterApprovalRecord {
+  entries: PodRosterEntry[];
+}
+
+export interface InAppNotification {
+  id: string;
+  notification_type: string;
+  title: string;
+  message: string;
+  data: Record<string, unknown>;
+  created_at: string;
+  read_at: string | null;
+}
+
+export interface NotificationList {
+  unread_count: number;
+  items: InAppNotification[];
+}
+
 export interface RosterChangeImpact {
   id: string;
   roster_version_id: string;

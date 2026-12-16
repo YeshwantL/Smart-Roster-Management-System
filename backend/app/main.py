@@ -8,7 +8,9 @@ from app.routers import (
     dashboard,
     employee_schedules,
     leaves,
+    notifications,
     pods,
+    roster_approvals,
     rosters,
 )
 
@@ -28,6 +30,8 @@ app.include_router(calendar.router)
 app.include_router(employee_schedules.router)
 app.include_router(leaves.router)
 app.include_router(rosters.router)
+app.include_router(roster_approvals.router)
+app.include_router(notifications.router)
 app.include_router(dashboard.router)
 
 

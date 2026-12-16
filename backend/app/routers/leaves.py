@@ -1,7 +1,7 @@
 from datetime import date
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -14,6 +14,7 @@ from app.models import (
     EmployeeRole,
     Leave,
     LeaveStatus,
+    Pod,
 )
 from app.schemas.leaves import (
     CompOffCreateInput,
@@ -30,6 +31,12 @@ from app.services.scheduling import (
     require_leave_reviewer_access,
 )
 from app.services.roster_impacts import record_roster_change_impact
+from app.services.notifications import (
+    create_notification,
+    create_schedule_impact_notifications,
+    queue_notification_emails,
+)
+from app.services.roster_approvals import create_manager_notifications
 
 router = APIRouter(prefix="/api", tags=["leaves"])
 MANAGER = require_roles(EmployeeRole.ADMIN, EmployeeRole.OPERATIONS_MANAGER)
@@ -84,6 +91,7 @@ def list_leaves(
 )
 def request_leave(
     payload: LeaveRequestInput,
+    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
     current_user: Employee = Depends(get_current_user),
 ) -> LeaveResponse:
@@ -130,8 +138,37 @@ def request_leave(
         status=LeaveStatus.PENDING,
     )
     db.add(leave)
+    db.flush()
+    pod = db.get(Pod, employee.pod_id)
+    notifications = create_manager_notifications(
+        db,
+        notification_type="LEAVE_PENDING",
+        title="Leave request awaiting review",
+        message=(
+            f"{employee.full_name} requested leave from {leave.start_date} "
+            f"through {leave.end_date}."
+        ),
+        data={"leave_id": str(leave.id), "employee_id": str(employee.id)},
+        deduplication_key=f"leave-pending:{leave.id}",
+    )
+    if pod is not None and pod.lead_employee_id != employee.id:
+        notifications.append(
+            create_notification(
+                db,
+                pod.lead_employee_id,
+                notification_type="LEAVE_PENDING",
+                title="Leave request awaiting review",
+                message=(
+                    f"{employee.full_name} requested leave from {leave.start_date} "
+                    f"through {leave.end_date}."
+                ),
+                data={"leave_id": str(leave.id), "employee_id": str(employee.id)},
+                deduplication_key=f"leave-pending:{leave.id}",
+            )
+        )
     db.commit()
     db.refresh(leave)
+    queue_notification_emails(background_tasks, db, notifications)
     return _leave_response(leave)
 
 
@@ -142,6 +179,7 @@ def request_leave(
 def decide_leave(
     leave_id: UUID,
     payload: LeaveDecisionInput,
+    background_tasks: BackgroundTasks,
     db: Session = Depends(get_db),
     reviewer: Employee = Depends(REVIEWER),
 ) -> LeaveResponse:
@@ -175,8 +213,9 @@ def decide_leave(
         comp_off.used_on = leave.start_date
 
     mark_leave_reviewed(leave, reviewer, payload.approved, payload.comment)
+    notifications = []
     if payload.approved:
-        record_roster_change_impact(
+        impacts = record_roster_change_impact(
             db,
             change_type="APPROVED_LEAVE",
             source_record_id=leave.id,
@@ -185,8 +224,26 @@ def decide_leave(
             end_date=leave.end_date,
             employee_id=leave.employee_id,
         )
+        notifications.extend(create_schedule_impact_notifications(db, impacts))
+    decision = "approved" if payload.approved else "rejected"
+    notifications.append(
+        create_notification(
+            db,
+            employee.id,
+            notification_type="LEAVE_DECISION",
+            title=f"Leave request {decision}",
+            message=(
+                f"Your leave request from {leave.start_date} through {leave.end_date} "
+                f"was {decision}."
+                + (f" Reviewer comment: {leave.review_comment}" if leave.review_comment else "")
+            ),
+            data={"leave_id": str(leave.id), "status": leave.status.value},
+            deduplication_key=f"leave-decision:{leave.id}:{leave.status.value}",
+        )
+    )
     db.commit()
     db.refresh(leave)
+    queue_notification_emails(background_tasks, db, notifications)
     return _leave_response(leave)
 
 
