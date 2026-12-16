@@ -82,6 +82,10 @@ PASSWORDS = {
     "lead": "DemoLead!234",
     "employee": "DemoEmployee!234",
 }
+STAFF_COUNT = 120
+SUNDAY_WORKER_EMAILS = {
+    f"employee{index:02d}@datastraw.test" for index in (*range(1, 4), *range(19, 22))
+}
 
 
 def stable_id(entity: str, key: str) -> UUID:
@@ -109,12 +113,14 @@ def employee_specs() -> list[tuple[str, str, EmployeeRole, str, str]]:
         specs.append(
             (lead_email, lead_name, EmployeeRole.POD_LEAD, pod_code, "lead")
         )
-    for index, name in enumerate(STAFF_NAMES):
+    for index in range(STAFF_COUNT):
         pod_code = PODS[index % len(PODS)][0]
         specs.append(
             (
                 f"employee{index + 1:02d}@datastraw.test",
-                name,
+                STAFF_NAMES[index]
+                if index < len(STAFF_NAMES)
+                else f"Roster Associate {index + 1:03d}",
                 EmployeeRole.EMPLOYEE,
                 pod_code,
                 "employee",
@@ -199,19 +205,24 @@ def seed_data(db: Session) -> dict[str, int]:
             select(EmployeeAssignment.employee_id, EmployeeAssignment.process_id)
         ).all()
     )
-    staff_emails = [f"employee{index + 1:02d}@datastraw.test" for index in range(23)]
+    staff_emails = [
+        f"employee{index + 1:02d}@datastraw.test"
+        for index in range(STAFF_COUNT)
+    ]
     for brand_index, (brand_code, _) in enumerate(BRANDS):
-        if brand_index == 0:
-            assigned_staff = [staff_emails[0]]
-        else:
-            first_staff = (brand_index * 2) % len(staff_emails)
-            assigned_staff = [
-                staff_emails[(first_staff + offset) % len(staff_emails)]
-                for offset in range(3)
-            ]
         brand = brand_by_code[brand_code]
-        for process_code, _, _ in PROCESSES:
+        for process_index, (process_code, _, _) in enumerate(PROCESSES):
             process = process_by_key[(brand.id, process_code)]
+            task_index = brand_index * len(PROCESSES) + process_index
+            if task_index == 0:
+                assigned_staff = staff_emails[:3]
+            elif task_index == 3:
+                assigned_staff = [staff_emails[9]]
+            else:
+                first_staff = 3 + (task_index - 1) * 3
+                if task_index > 3:
+                    first_staff -= 2
+                assigned_staff = staff_emails[first_staff : first_staff + 3]
             for email in assigned_staff:
                 employee = employee_by_email[email]
                 assignment_key = (employee.id, process.id)
@@ -227,68 +238,96 @@ def seed_data(db: Session) -> dict[str, int]:
                     )
                     existing_assignments.add(assignment_key)
 
-            start_time, end_time = PROCESS_HOURS[
-                next(
-                    index
-                    for index, definition in enumerate(PROCESSES)
-                    if definition[0] == process_code
-                )
-            ]
-            existing_rule_days = set(
-                db.scalars(
-                    select(OperatingRule.day_of_week).where(
+            start_time, end_time = PROCESS_HOURS[process_index]
+            min_staff = (
+                1
+                if task_index in (0, 3)
+                else 2
+                if (brand_index, process_index) == (1, 2)
+                else min(3, 2 + (brand_index % 2) + (process_index % 2))
+            )
+            existing_rules = {
+                rule.day_of_week: rule
+                for rule in db.scalars(
+                    select(OperatingRule).where(
                         OperatingRule.process_id == process.id,
                         OperatingRule.shift_code == "DAY",
                     )
                 ).all()
-            )
+            }
             for weekday in range(5):
-                if weekday in existing_rule_days:
-                    continue
-                min_staff = 2 + (brand_index % 2) + (
-                    next(
-                        index
-                        for index, definition in enumerate(PROCESSES)
-                        if definition[0] == process_code
+                existing_rule = existing_rules.get(weekday)
+                if existing_rule is not None and existing_rule.id == stable_id(
+                    "operating-rule",
+                    f"{brand_code}:{process_code}:{weekday}:DAY",
+                ):
+                    existing_rule.min_staff = min_staff
+                    existing_rule.max_staff = min_staff + 4
+                    existing_rule.start_time = start_time
+                    existing_rule.end_time = end_time
+                    existing_rule.is_active = True
+                elif existing_rule is None:
+                    db.add(
+                        OperatingRule(
+                            id=stable_id(
+                                "operating-rule",
+                                f"{brand_code}:{process_code}:{weekday}:DAY",
+                            ),
+                            process=process,
+                            day_of_week=weekday,
+                            shift_code="DAY",
+                            start_time=start_time,
+                            end_time=end_time,
+                            min_staff=min_staff,
+                            max_staff=min_staff + 4,
+                            effective_from=date(2026, 1, 1),
+                        )
                     )
-                    % 2
-                )
-                db.add(
-                    OperatingRule(
-                        id=stable_id(
-                            "operating-rule",
-                            f"{brand_code}:{process_code}:{weekday}:DAY",
-                        ),
-                        process=process,
-                        day_of_week=weekday,
-                        shift_code="DAY",
-                        start_time=start_time,
-                        end_time=end_time,
-                        min_staff=min_staff,
-                        max_staff=min_staff + 4,
-                        effective_from=date(2026, 1, 1),
+
+            sunday_rule = existing_rules.get(6)
+            if (brand_index, process_index) in ((0, 0), (1, 2)):
+                if sunday_rule is not None and sunday_rule.id == stable_id(
+                    "operating-rule", f"{brand_code}:{process_code}:6:DAY"
+                ):
+                    sunday_rule.min_staff = 1
+                    sunday_rule.max_staff = 3
+                    sunday_rule.start_time = start_time
+                    sunday_rule.end_time = end_time
+                    sunday_rule.is_active = True
+                elif sunday_rule is None:
+                    db.add(
+                        OperatingRule(
+                            id=stable_id(
+                                "operating-rule",
+                                f"{brand_code}:{process_code}:6:DAY",
+                            ),
+                            process=process,
+                            day_of_week=6,
+                            shift_code="DAY",
+                            start_time=start_time,
+                            end_time=end_time,
+                            min_staff=1,
+                            max_staff=3,
+                            effective_from=date(2026, 1, 1),
+                        )
                     )
-                )
-            if (
-                (brand_index, process_code) in {(0, "SUPPORT"), (1, "ORDERS")}
-                and 6 not in existing_rule_days
-            ):
-                db.add(
-                    OperatingRule(
-                        id=stable_id(
-                            "operating-rule",
-                            f"{brand_code}:{process_code}:6:DAY",
-                        ),
-                        process=process,
-                        day_of_week=6,
-                        shift_code="DAY",
-                        start_time=start_time,
-                        end_time=end_time,
-                        min_staff=2,
-                        max_staff=6,
-                        effective_from=date(2026, 1, 1),
-                    )
-                )
+
+    cross_brand_employee = employee_by_email["employee120@datastraw.test"]
+    cross_brand_process = process_by_key[
+        (brand_by_code["JUNIPER"].id, "QUALITY")
+    ]
+    cross_brand_key = (cross_brand_employee.id, cross_brand_process.id)
+    if cross_brand_key not in existing_assignments:
+        db.add(
+            EmployeeAssignment(
+                id=stable_id(
+                    "assignment", "employee120@datastraw.test:JUNIPER:QUALITY"
+                ),
+                employee=cross_brand_employee,
+                process=cross_brand_process,
+            )
+        )
+        existing_assignments.add(cross_brand_key)
 
     existing_calendars = {
         (calendar.process_id, calendar.effective_from): calendar
@@ -321,14 +360,10 @@ def seed_data(db: Session) -> dict[str, int]:
             ):
                 existing_calendars[key].public_holiday_policy = policy
 
-    existing_availability = set(
-        db.execute(
-            select(
-                EmployeeAvailability.employee_id,
-                EmployeeAvailability.day_of_week,
-            )
-        ).all()
-    )
+    existing_availability = {
+        (row.employee_id, row.day_of_week): row
+        for row in db.scalars(select(EmployeeAvailability)).all()
+    }
     for email, *_ in employee_specs():
         employee = employee_by_email[email]
         for weekday in range(5):
@@ -339,12 +374,30 @@ def seed_data(db: Session) -> dict[str, int]:
                         id=stable_id("availability", f"{email}:{weekday}"),
                         employee=employee,
                         day_of_week=weekday,
-                        start_time=time(9, 0),
-                        end_time=time(17, 0),
+                        start_time=time(7, 0),
+                        end_time=time(20, 0),
                         is_available=True,
                     )
                 )
-                existing_availability.add(key)
+            elif existing_availability[key].id == stable_id(
+                "availability", f"{email}:{weekday}"
+            ):
+                existing_availability[key].start_time = time(7, 0)
+                existing_availability[key].end_time = time(20, 0)
+
+        if email in SUNDAY_WORKER_EMAILS:
+            key = (employee.id, 6)
+            if key not in existing_availability:
+                db.add(
+                    EmployeeAvailability(
+                        id=stable_id("availability", f"{email}:6"),
+                        employee=employee,
+                        day_of_week=6,
+                        start_time=time(7, 0),
+                        end_time=time(20, 0),
+                        is_available=True,
+                    )
+                )
 
     existing_preferences = set(
         db.execute(
@@ -369,30 +422,41 @@ def seed_data(db: Session) -> dict[str, int]:
                 )
                 existing_preferences.add(key)
 
-    existing_weekly_offs = set(
-        db.execute(
-            select(
-                EmployeeWeeklyOff.employee_id,
-                EmployeeWeeklyOff.day_of_week,
-                EmployeeWeeklyOff.effective_from,
-            )
-        ).all()
-    )
+    existing_weekly_offs = {
+        (row.employee_id, row.day_of_week, row.effective_from): row
+        for row in db.scalars(select(EmployeeWeeklyOff)).all()
+    }
     for index, (email, *_rest) in enumerate(employee_specs()):
         employee = employee_by_email[email]
-        week_off_days = (6, 5) if index % 2 else (6,)
+        week_off_days = (
+            (5,)
+            if email in SUNDAY_WORKER_EMAILS
+            else (6, 5)
+            if index % 2
+            else (6,)
+        )
+        sunday_key = (employee.id, 6, date(2026, 1, 1))
+        existing_sunday_off = existing_weekly_offs.get(sunday_key)
+        if (
+            email in SUNDAY_WORKER_EMAILS
+            and existing_sunday_off is not None
+            and existing_sunday_off.id
+            == stable_id("employee-weekly-off", f"{email}:6:2026")
+        ):
+            existing_sunday_off.is_active = False
         for weekday in week_off_days:
             key = (employee.id, weekday, date(2026, 1, 1))
             if key not in existing_weekly_offs:
-                db.add(
-                    EmployeeWeeklyOff(
-                        id=stable_id("employee-weekly-off", f"{email}:{weekday}:2026"),
-                        employee=employee,
-                        day_of_week=weekday,
-                        effective_from=date(2026, 1, 1),
-                    )
+                weekly_off = EmployeeWeeklyOff(
+                    id=stable_id(
+                        "employee-weekly-off", f"{email}:{weekday}:2026"
+                    ),
+                    employee=employee,
+                    day_of_week=weekday,
+                    effective_from=date(2026, 1, 1),
                 )
-                existing_weekly_offs.add(key)
+                db.add(weekly_off)
+                existing_weekly_offs[key] = weekly_off
 
     leave_specs = (
         ("employee01@datastraw.test", date(2027, 1, 11), date(2027, 1, 12), LeaveStatus.PENDING),

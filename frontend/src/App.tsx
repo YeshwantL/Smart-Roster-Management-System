@@ -1,9 +1,10 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { getCurrentUser, login, type CurrentUser } from "./api";
+import RosterGeneration from "./RosterGeneration";
 import SchedulingManagement from "./SchedulingManagement";
 
 type HealthStatus = "checking" | "online" | "offline";
-type DashboardPage = "overview" | "calendars" | "availability" | "leave" | "approvals";
+type DashboardPage = "overview" | "calendars" | "availability" | "leave" | "approvals" | "rosters";
 type DashboardProps = {
   token: string;
   user: CurrentUser;
@@ -16,6 +17,7 @@ const navigation = [
   { icon: "♙", label: "Team", page: "availability" as const },
   { icon: "◷", label: "Time off", page: "leave" as const },
   { icon: "✓", label: "Approvals", page: "approvals" as const },
+  { icon: "▦", label: "Monthly roster", page: "rosters" as const },
 ];
 
 const shifts = [
@@ -140,6 +142,10 @@ function LoginPage({
 function Dashboard({ token, user, onLogout }: DashboardProps) {
   const [health, setHealth] = useState<HealthStatus>("checking");
   const [activePage, setActivePage] = useState<DashboardPage>("overview");
+  const canGenerateRoster = user.role === "ADMIN" || user.role === "OPERATIONS_MANAGER";
+  const availableNavigation = canGenerateRoster
+    ? navigation
+    : navigation.filter((item) => item.page !== "rosters");
   const apiBaseUrl = import.meta.env.VITE_API_BASE_URL ?? "http://localhost:8000";
   const firstName = user.full_name.split(" ")[0];
   const initials = user.full_name
@@ -183,7 +189,7 @@ function Dashboard({ token, user, onLogout }: DashboardProps) {
         </button>
         <div className="nav-label">MENU</div>
         <nav aria-label="Main navigation">
-          {navigation.map((item) => (
+          {availableNavigation.map((item) => (
             <button
               className={`nav-item${activePage === item.page ? " active" : ""}`}
               type="button"
@@ -212,7 +218,7 @@ function Dashboard({ token, user, onLogout }: DashboardProps) {
 
       <main className="main-content">
         <header className="topbar">
-          <div className="breadcrumbs">Workspace <span>/</span> <strong>{navigation.find((item) => item.page === activePage)?.label}</strong></div>
+          <div className="breadcrumbs">Workspace <span>/</span> <strong>{availableNavigation.find((item) => item.page === activePage)?.label}</strong></div>
           <div className="topbar-actions">
             <div className={`connection-status ${health}`} role="status">
               <span className="status-dot" />
@@ -307,6 +313,8 @@ function Dashboard({ token, user, onLogout }: DashboardProps) {
 
           <footer className="page-footer"><span>© 2024 DataStraw</span><span>Smart scheduling, made simple.</span><a href="mailto:support@datastraw.example">Help & support</a></footer>
             </>
+          ) : activePage === "rosters" && canGenerateRoster ? (
+            <RosterGeneration token={token} user={user} />
           ) : (
             <SchedulingManagement
               token={token}

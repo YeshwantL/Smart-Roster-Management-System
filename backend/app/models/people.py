@@ -13,6 +13,7 @@ from sqlalchemy import (
     String,
     Time,
     UniqueConstraint,
+    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -58,6 +59,15 @@ class Employee(UUIDPrimaryKey, TimestampMixin, Base):
         index=True,
     )
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    max_daily_work_minutes: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=720, server_default=text("720")
+    )
+    max_weekly_work_minutes: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=3600, server_default=text("3600")
+    )
+    max_consecutive_work_days: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=6, server_default=text("6")
+    )
 
     pod: Mapped["Pod"] = relationship(
         back_populates="employees", foreign_keys=[pod_id]

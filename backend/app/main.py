@@ -2,7 +2,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.config import get_settings
-from app.routers import auth, calendar, employee_schedules, leaves, pods
+from app.routers import auth, calendar, employee_schedules, leaves, pods, rosters
 
 
 settings = get_settings()
@@ -19,6 +19,7 @@ app.include_router(pods.router)
 app.include_router(calendar.router)
 app.include_router(employee_schedules.router)
 app.include_router(leaves.router)
+app.include_router(rosters.router)
 
 
 @app.get("/api/health")

@@ -63,7 +63,7 @@ Pods 2–5 use `lead-02@datastraw.test` through `lead-05@datastraw.test` with th
 
 ## Schedule management
 
-The seed command creates 30 fictional employees, 5 pods, 10 brands with 4 processes each, process-specific holiday calendars and overrides, weekly availability, recurring weekly offs, preferences, a date exception, sample leave requests, and a comp-off record. Running the seed command repeatedly is safe.
+The seed command creates 127 fictional employees across 5 pods, 10 brands, and 40 processes, with process-specific holiday calendars and overrides, weekly availability, recurring weekly offs, preferences, schedule exceptions, sample leave requests, and comp-off records. The assignments include both dedicated teams and employees working across multiple brands and processes. Running the seed command repeatedly is safe.
 
 The authenticated dashboard has sections for:
 

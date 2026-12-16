@@ -29,3 +29,15 @@ class CompOffStatus(str, Enum):
     AVAILABLE = "AVAILABLE"
     USED = "USED"
     EXPIRED = "EXPIRED"
+
+
+class RosterSolverStatus(str, Enum):
+    OPTIMAL = "OPTIMAL"
+    FEASIBLE = "FEASIBLE"
+    INFEASIBLE = "INFEASIBLE"
+    UNKNOWN = "UNKNOWN"
+    MODEL_INVALID = "MODEL_INVALID"
+
+
+class RosterEntryStatus(str, Enum):
+    SCHEDULED = "SCHEDULED"

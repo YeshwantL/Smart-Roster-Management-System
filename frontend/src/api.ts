@@ -132,6 +132,78 @@ export interface LeaveRequest {
   comp_off_record_id: string | null;
 }
 
+export type RosterSolverStatus =
+  | "OPTIMAL"
+  | "FEASIBLE"
+  | "INFEASIBLE"
+  | "UNKNOWN"
+  | "MODEL_INVALID";
+
+export interface RosterSummary {
+  id: string;
+  month: number;
+  year: number;
+  version_number: number;
+  solver_status: RosterSolverStatus;
+  is_published: boolean;
+  objective_value: number | null;
+  solver_wall_time_seconds: number;
+  entry_count: number;
+  diagnostics: Record<string, unknown>[];
+  created_at: string;
+}
+
+export interface RosterEntry {
+  id: string;
+  employee_id: string;
+  employee_name: string;
+  work_date: string;
+  brand_id: string;
+  brand_name: string;
+  process_id: string;
+  process_name: string;
+  operating_rule_id: string;
+  shift_code: string;
+  start_time: string;
+  end_time: string;
+  status: "SCHEDULED";
+}
+
+export interface RosterDetail extends RosterSummary {
+  entries: RosterEntry[];
+  coverage_summary: RosterCoverageRequirement[];
+}
+
+export interface RosterCoverageRequirement {
+  date: string;
+  brand_id: string;
+  brand_name: string;
+  process_id: string;
+  process_name: string;
+  operating_rule_id: string;
+  shift_code: string;
+  start_time: string;
+  end_time: string;
+  minimum_staff: number;
+  maximum_staff: number | null;
+  eligible_employee_count: number;
+  assigned_staff: number;
+  shortage: number;
+  covered: boolean;
+}
+
+export interface RosterCoverage {
+  roster_id: string;
+  solver_status: RosterSolverStatus;
+  is_published: boolean;
+  total_requirements: number;
+  met_requirements: number;
+  total_required_staff: number;
+  total_assigned_staff: number;
+  requirements: RosterCoverageRequirement[];
+  diagnostics: Record<string, unknown>[];
+}
+
 interface TokenResponse {
   access_token: string;
   token_type: "bearer";

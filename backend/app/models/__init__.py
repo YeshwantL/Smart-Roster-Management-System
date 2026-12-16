@@ -11,6 +11,8 @@ from app.models.enums import (
     HolidayPolicy,
     LeaveStatus,
     LeaveType,
+    RosterEntryStatus,
+    RosterSolverStatus,
 )
 from app.models.organization import Brand, Pod, Process
 from app.models.people import (
@@ -23,6 +25,7 @@ from app.models.people import (
     Leave,
     WeeklyOffPreference,
 )
+from app.models.roster import RosterEntry, RosterVersion
 
 __all__ = [
     "Base",
@@ -45,5 +48,9 @@ __all__ = [
     "OperatingRule",
     "Pod",
     "Process",
+    "RosterEntry",
+    "RosterEntryStatus",
+    "RosterSolverStatus",
+    "RosterVersion",
     "WeeklyOffPreference",
 ]

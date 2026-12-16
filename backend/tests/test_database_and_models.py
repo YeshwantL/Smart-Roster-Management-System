@@ -27,21 +27,21 @@ from app.services.seed import seed_data
 def test_database_connection_and_seeded_model_counts(db_session) -> None:
     assert db_session.execute(text("SELECT 1")).scalar_one() == 1
     expected_counts = {
-        Employee: 30,
+        Employee: 127,
         Pod: 5,
         Brand: 10,
         Process: 40,
-        EmployeeAssignment: 112,
+        EmployeeAssignment: 119,
         OperatingRule: 202,
         OperatingCalendar: 40,
-        EmployeeAvailability: 150,
-        EmployeeWeeklyOff: 45,
+        EmployeeAvailability: 641,
+        EmployeeWeeklyOff: 186,
         EmployeeScheduleException: 1,
         CompOffRecord: 1,
         Leave: 3,
         Holiday: 3,
         HolidayProcessOverride: 1,
-        WeeklyOffPreference: 60,
+        WeeklyOffPreference: 254,
     }
     for model, expected in expected_counts.items():
         assert db_session.scalar(select(func.count()).select_from(model)) == expected
