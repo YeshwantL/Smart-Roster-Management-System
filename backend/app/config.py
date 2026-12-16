@@ -16,6 +16,11 @@ class Settings:
     smtp_from_email: str
     smtp_use_tls: bool
     smtp_timeout_seconds: int
+    ai_api_key: str
+    ai_model_provider: str
+    ai_model: str
+    ai_base_url: str
+    ai_timeout_seconds: int
 
 
 def get_settings() -> Settings:
@@ -30,10 +35,13 @@ def get_settings() -> Settings:
         raise ValueError("ACCESS_TOKEN_EXPIRE_MINUTES must be positive")
     smtp_port = int(os.getenv("SMTP_PORT", "587"))
     smtp_timeout_seconds = int(os.getenv("SMTP_TIMEOUT_SECONDS", "10"))
+    ai_timeout_seconds = int(os.getenv("AI_TIMEOUT_SECONDS", "12"))
     if not 1 <= smtp_port <= 65535:
         raise ValueError("SMTP_PORT must be between 1 and 65535")
     if smtp_timeout_seconds < 1:
         raise ValueError("SMTP_TIMEOUT_SECONDS must be positive")
+    if ai_timeout_seconds < 1:
+        raise ValueError("AI_TIMEOUT_SECONDS must be positive")
 
     return Settings(
         database_url=os.getenv("DATABASE_URL", "sqlite:///./datastraw.db"),
@@ -51,4 +59,13 @@ def get_settings() -> Settings:
         smtp_use_tls=os.getenv("SMTP_USE_TLS", "true").lower()
         in {"true", "1", "yes"},
         smtp_timeout_seconds=smtp_timeout_seconds,
+        ai_api_key=os.getenv("AI_API_KEY", "").strip(),
+        ai_model_provider=os.getenv(
+            "AI_MODEL_PROVIDER", "openai_compatible"
+        ).strip().lower(),
+        ai_model=os.getenv("AI_MODEL", "gpt-4o-mini").strip(),
+        ai_base_url=os.getenv(
+            "AI_BASE_URL", "https://api.openai.com/v1"
+        ).strip().rstrip("/"),
+        ai_timeout_seconds=ai_timeout_seconds,
     )

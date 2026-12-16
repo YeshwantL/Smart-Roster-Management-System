@@ -350,6 +350,22 @@ export interface RosterConflict {
   created_at: string;
 }
 
+export interface RosterConflictExplanation {
+  conflict_id: string;
+  roster_id: string;
+  solver_status: RosterSolverStatus;
+  deterministic_explanation: string;
+  ai_explanation: string;
+  coverage_explanation: string;
+  affected_assignments: string[];
+  backup_assessments: { candidate_number: number; explanation: string }[];
+  proposed_backup_assessment: string | null;
+  next_steps: string[];
+  change_summary: string;
+  explanation_source: "AI" | "DETERMINISTIC_FALLBACK";
+  fallback_reason: string | null;
+}
+
 export type DashboardView = "company" | "pod" | "brand" | "process" | "employee";
 
 export interface DashboardRosterEntry extends RosterEntry {
@@ -428,6 +444,40 @@ export interface DashboardResponse {
   filters: DashboardFilterOptions;
 }
 
+export interface ReportRosterOption {
+  id: string;
+  year: number;
+  month: number;
+  version_number: number;
+  solver_status: RosterSolverStatus;
+  is_published: boolean;
+  entry_count: number;
+  created_at: string;
+}
+
+export interface RosterAnalytics {
+  roster_id: string;
+  year: number;
+  month: number;
+  version_number: number;
+  view: DashboardView;
+  date_from: string;
+  date_to: string;
+  employee_workload: Record<string, unknown>[];
+  weekly_off_distribution: Record<string, unknown>[];
+  weekend_assignments: Record<string, unknown>[];
+  brand_coverage: Record<string, unknown>[];
+  process_coverage: Record<string, unknown>[];
+  conflict_trends: Record<string, unknown>[];
+  roster_changes: Record<string, unknown>[];
+}
+
+export interface GoogleSheetsExportResult {
+  spreadsheet_id: string;
+  spreadsheet_url: string;
+  title: string;
+}
+
 interface TokenResponse {
   access_token: string;
   token_type: "bearer";
@@ -490,4 +540,23 @@ export async function apiRequest<T>(
   if (!response.ok) throw new Error(await getErrorMessage(response));
   if (response.status === 204) return undefined;
   return response.json();
+}
+
+export async function downloadApiFile(
+  token: string,
+  path: string,
+  filename: string,
+): Promise<void> {
+  const response = await fetch(`${apiBaseUrl}${path}`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  if (!response.ok) throw new Error(await getErrorMessage(response));
+  const objectUrl = URL.createObjectURL(await response.blob());
+  const anchor = document.createElement("a");
+  anchor.href = objectUrl;
+  anchor.download = filename;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  window.setTimeout(() => URL.revokeObjectURL(objectUrl), 0);
 }

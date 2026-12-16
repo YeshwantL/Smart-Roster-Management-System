@@ -14,6 +14,7 @@ import {
   type DashboardResponse,
   type DashboardView as ViewKind,
 } from "./api";
+import ReportingPanel from "./ReportingPanel";
 
 type Props = {
   token: string;
@@ -338,6 +339,19 @@ function DashboardViews({
               </select>
             </label>
           </div>
+          <ReportingPanel
+            token={token}
+            user={user}
+            view={view}
+            year={year}
+            month={month}
+            dateFrom={dateFrom}
+            dateTo={dateTo}
+            employeeId={employeeId}
+            podId={podId}
+            brandId={brandId}
+            processId={processId}
+          />
         </>
       )}
 

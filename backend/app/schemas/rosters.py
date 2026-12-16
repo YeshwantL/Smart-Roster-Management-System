@@ -116,6 +116,31 @@ class RosterConflictResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
+class RosterConflictExplanationInput(BaseModel):
+    proposed_backup_employee_id: UUID | None = None
+
+
+class RosterBackupExplanation(BaseModel):
+    candidate_number: int
+    explanation: str
+
+
+class RosterConflictExplanationResponse(BaseModel):
+    conflict_id: UUID
+    roster_id: UUID
+    solver_status: RosterSolverStatus
+    deterministic_explanation: str
+    ai_explanation: str
+    coverage_explanation: str
+    affected_assignments: list[str]
+    backup_assessments: list[RosterBackupExplanation]
+    proposed_backup_assessment: str | None
+    next_steps: list[str]
+    change_summary: str
+    explanation_source: Literal["AI", "DETERMINISTIC_FALLBACK"]
+    fallback_reason: str | None
+
+
 class ResolveRosterConflictInput(BaseModel):
     backup_employee_id: UUID
     resolution_note: str | None = Field(default=None, max_length=500)

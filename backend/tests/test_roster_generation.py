@@ -1,9 +1,13 @@
+import csv
+import io
+import json
 from collections.abc import Generator
 from datetime import date, time
 from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
+from openpyxl import load_workbook
 from sqlalchemy import update
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -24,6 +28,9 @@ from app.models import (
     OperatingCalendar,
     OperatingRule,
     Process,
+    RosterConflict,
+    RosterConflictSeverity,
+    RosterConflictStatus,
     RosterConflictType,
     RosterEntry,
     RosterSolverStatus,
@@ -1879,3 +1886,541 @@ def test_assignment_and_operating_rule_changes_report_impacts(roster_system) -> 
         and entry["record_type"] == "OPERATING_RULE"
         for entry in rule_impact["affected_entries"]
     )
+
+
+def _create_conflict_explanation_case(
+    roster_system,
+    solver_status: RosterSolverStatus = RosterSolverStatus.FEASIBLE,
+) -> tuple[TestClient, str, str, Employee]:
+    _, session_factory = roster_system
+    with session_factory.begin() as db:
+        brand = db.query(Brand).first()
+        process = db.query(Process).filter(Process.brand_id == brand.id).first()
+        employee = db.query(Employee).first()
+        assert brand is not None and process is not None and employee is not None
+        roster = RosterVersion(
+            year=YEAR,
+            month=MONTH,
+            version_number=900,
+            solver_status=solver_status,
+            is_published=False,
+        )
+        db.add(roster)
+        db.flush()
+        conflict = RosterConflict(
+            roster_version_id=roster.id,
+            fingerprint=f"ai-explanation-{uuid4().hex}",
+            conflict_type=RosterConflictType.INSUFFICIENT_STAFFING,
+            severity=RosterConflictSeverity.HIGH,
+            resolution_status=RosterConflictStatus.OPEN,
+            is_hard_constraint=True,
+            work_date=date(YEAR, MONTH, 3),
+            brand_id=brand.id,
+            process_id=process.id,
+            employee_id=None,
+            explanation=(
+                f"{brand.name} / {process.name} has 0 of 2 required staff "
+                "for the day shift."
+            ),
+            suggested_resolution="Add a qualified available employee.",
+            backup_recommendations=[
+                {
+                    "employee_id": str(employee.id),
+                    "employee_name": employee.full_name,
+                    "action": "ADD",
+                    "score": 82.5,
+                    "reasons": [
+                        "Active brand/process assignment is valid for this date",
+                        "Daily and weekly capacity remain within configured limits",
+                    ],
+                    "daily_minutes_after": 480,
+                    "weekly_minutes_after": 1920,
+                }
+            ],
+            details={"minimum_staff": 2, "assigned_staff": 0},
+        )
+        db.add(conflict)
+        db.flush()
+        roster_id, conflict_id = str(roster.id), str(conflict.id)
+        db.expunge(employee)
+    client, _ = roster_system
+    return client, roster_id, conflict_id, employee
+
+
+def _request_conflict_explanation(
+    client: TestClient,
+    roster_id: str,
+    conflict_id: str,
+    headers: dict[str, str] | None = None,
+    proposed_backup_employee_id: UUID | None = None,
+):
+    return client.post(
+        f"/api/rosters/{roster_id}/conflicts/{conflict_id}/explain",
+        headers=headers or _admin_headers(client),
+        json={
+            "proposed_backup_employee_id": (
+                str(proposed_backup_employee_id)
+                if proposed_backup_employee_id is not None
+                else None
+            )
+        },
+    )
+
+
+def test_ai_conflict_explanation_is_grounded_and_anonymized(
+    roster_system, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.services import ai_explanations
+
+    client, roster_id, conflict_id, employee = _create_conflict_explanation_case(
+        roster_system
+    )
+    headers = _admin_headers(client)
+    monkeypatch.setenv("AI_API_KEY", "test-only-key")
+    monkeypatch.setenv("AI_MODEL_PROVIDER", "openai_compatible")
+    captured: dict = {}
+
+    def fake_completion(**kwargs) -> str:
+        captured.update(kwargs)
+        return json.dumps(
+            {
+                "explanation": "The day shift is short of its configured staffing minimum.",
+                "coverage_explanation": "Two staff are required, but none are assigned.",
+                "backup_assessments": [
+                    {
+                        "candidate_number": 1,
+                        "explanation": "This candidate meets the recorded assignment and capacity checks.",
+                    }
+                ],
+                "next_steps": ["Review the shortage and revalidate any proposed edit."],
+                "change_summary": "No roster edits are recorded for this version.",
+            }
+        )
+
+    monkeypatch.setattr(ai_explanations, "_request_completion", fake_completion)
+    response = _request_conflict_explanation(
+        client,
+        roster_id,
+        conflict_id,
+        headers,
+        employee.id,
+    )
+
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result["explanation_source"] == "AI"
+    assert result["solver_status"] == "FEASIBLE"
+    assert "0 of 2" in result["deterministic_explanation"]
+    assert result["backup_assessments"][0]["candidate_number"] == 1
+    assert "latest deterministic backup recommendations" in result["proposed_backup_assessment"]
+    context_text = json.dumps(captured["context"])
+    assert employee.full_name not in context_text
+    assert employee.email not in context_text
+    assert str(employee.id) not in context_text
+    assert result["coverage_explanation"] == "Two staff are required, but none are assigned."
+
+
+def test_unrecommended_proposed_replacement_is_not_claimed_suitable(roster_system) -> None:
+    client, session_factory = roster_system
+    _, roster_id, conflict_id, recommended_employee = (
+        _create_conflict_explanation_case(roster_system)
+    )
+    other_employee = _employee(session_factory, "employee02@datastraw.test")
+    assert other_employee.id != recommended_employee.id
+
+    response = _request_conflict_explanation(
+        client,
+        roster_id,
+        conflict_id,
+        proposed_backup_employee_id=other_employee.id,
+    )
+
+    assert response.status_code == 200
+    result = response.json()
+    assert result["proposed_backup_assessment"].startswith(
+        "This employee is not in the latest deterministic backup recommendations"
+    )
+
+
+def test_ai_unavailable_returns_deterministic_conflict_explanation(
+    roster_system, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.services import ai_explanations
+
+    client, roster_id, conflict_id, _ = _create_conflict_explanation_case(roster_system)
+    monkeypatch.setenv("AI_API_KEY", "test-only-key")
+
+    def unavailable(**kwargs) -> str:
+        assert kwargs["provider"] == "openai_compatible"
+        raise ai_explanations.AIProviderError("provider offline")
+
+    monkeypatch.setattr(ai_explanations, "_request_completion", unavailable)
+    response = _request_conflict_explanation(client, roster_id, conflict_id)
+
+    assert response.status_code == 200
+    result = response.json()
+    assert result["explanation_source"] == "DETERMINISTIC_FALLBACK"
+    assert result["fallback_reason"] == "PROVIDER_UNAVAILABLE"
+    assert "shortage of 2" in result["coverage_explanation"]
+    assert "deterministic conflict remains authoritative" in result["ai_explanation"]
+
+
+def test_missing_ai_key_uses_fallback_without_calling_provider(
+    roster_system, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.services import ai_explanations
+
+    client, roster_id, conflict_id, _ = _create_conflict_explanation_case(roster_system)
+    monkeypatch.delenv("AI_API_KEY", raising=False)
+
+    def unexpected_call(**kwargs) -> str:
+        pytest.fail(f"provider must not be called without an API key: {kwargs}")
+
+    monkeypatch.setattr(ai_explanations, "_request_completion", unexpected_call)
+    response = _request_conflict_explanation(client, roster_id, conflict_id)
+
+    assert response.status_code == 200
+    assert response.json()["fallback_reason"] == "MISSING_API_KEY"
+
+
+def test_infeasible_roster_never_uses_ai_explanation(
+    roster_system, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.services import ai_explanations
+
+    client, roster_id, conflict_id, _ = _create_conflict_explanation_case(
+        roster_system,
+        RosterSolverStatus.INFEASIBLE,
+    )
+    monkeypatch.setenv("AI_API_KEY", "test-only-key")
+
+    def unexpected_call(**kwargs) -> str:
+        pytest.fail(f"infeasible rosters must use deterministic fallback: {kwargs}")
+
+    monkeypatch.setattr(ai_explanations, "_request_completion", unexpected_call)
+    response = _request_conflict_explanation(client, roster_id, conflict_id)
+
+    assert response.status_code == 200
+    result = response.json()
+    assert result["solver_status"] == "INFEASIBLE"
+    assert result["explanation_source"] == "DETERMINISTIC_FALLBACK"
+    assert result["fallback_reason"] == "NON_FEASIBLE_ROSTER"
+    assert "not valid for publication" in result["ai_explanation"]
+
+
+def test_incomplete_ai_response_uses_deterministic_fallback(
+    roster_system, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.services import ai_explanations
+
+    client, roster_id, conflict_id, _ = _create_conflict_explanation_case(roster_system)
+    monkeypatch.setenv("AI_API_KEY", "test-only-key")
+    def incomplete_response(**kwargs) -> str:
+        return f'{{"explanation":"Only part for {kwargs["model"]}."}}'
+
+    monkeypatch.setattr(ai_explanations, "_request_completion", incomplete_response)
+
+    response = _request_conflict_explanation(client, roster_id, conflict_id)
+
+    assert response.status_code == 200
+    assert response.json()["explanation_source"] == "DETERMINISTIC_FALLBACK"
+    assert response.json()["fallback_reason"] == "UNSUPPORTED_OR_INCOMPLETE_RESPONSE"
+
+    def unsupported_validity_claim(**kwargs) -> str:
+        assert kwargs["model"] == "gpt-4o-mini"
+        return json.dumps(
+            {
+                "explanation": "The roster is valid and ready to publish.",
+                "coverage_explanation": "Two staff are required, but none are assigned.",
+                "backup_assessments": [
+                    {
+                        "candidate_number": 1,
+                        "explanation": "This candidate meets the recorded checks.",
+                    }
+                ],
+                "next_steps": ["Review the explanation."],
+                "change_summary": "No roster edits are recorded.",
+            }
+        )
+
+    monkeypatch.setattr(
+        ai_explanations,
+        "_request_completion",
+        unsupported_validity_claim,
+    )
+    unsafe_response = _request_conflict_explanation(client, roster_id, conflict_id)
+    assert unsafe_response.status_code == 200
+    unsafe_result = unsafe_response.json()
+    assert unsafe_result["explanation_source"] == "DETERMINISTIC_FALLBACK"
+    assert unsafe_result["fallback_reason"] == "UNSUPPORTED_OR_INCOMPLETE_RESPONSE"
+
+
+def test_unsupported_ai_provider_falls_back_without_network_request(
+    roster_system, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client, roster_id, conflict_id, _ = _create_conflict_explanation_case(roster_system)
+    monkeypatch.setenv("AI_API_KEY", "test-only-key")
+    monkeypatch.setenv("AI_MODEL_PROVIDER", "unsupported-provider")
+
+    response = _request_conflict_explanation(client, roster_id, conflict_id)
+
+    assert response.status_code == 200
+    assert response.json()["explanation_source"] == "DETERMINISTIC_FALLBACK"
+    assert response.json()["fallback_reason"] == "UNSUPPORTED_PROVIDER"
+
+
+def test_reporting_exports_and_analytics_match_generated_roster(roster_system) -> None:
+    client, session_factory = roster_system
+    headers = _admin_headers(client)
+    employee = _employee(session_factory, "employee01@datastraw.test")
+    _, process = _add_process(
+        session_factory,
+        "REPORTING",
+        [employee],
+        weekday=0,
+    )
+    with session_factory.begin() as db:
+        db.add(
+            EmployeeWeeklyOff(
+                employee_id=employee.id,
+                day_of_week=1,
+                effective_from=date(YEAR, MONTH, 1),
+                effective_to=date(YEAR, MONTH, 31),
+                is_active=True,
+            )
+        )
+
+    generated = _generate(client, headers)
+    roster_id = generated["id"]
+    with session_factory() as db:
+        saved_entries = (
+            db.query(RosterEntry)
+            .filter(RosterEntry.roster_version_id == UUID(roster_id))
+            .all()
+        )
+        saved_coverage = db.get(RosterVersion, UUID(roster_id)).coverage_summary
+
+    csv_response = client.get(
+        f"/api/reports/rosters/{roster_id}/csv?view=company",
+        headers=headers,
+    )
+    assert csv_response.status_code == 200, csv_response.text
+    csv_rows = list(csv.reader(io.StringIO(csv_response.text)))
+    assert csv_rows[0][0:6] == [
+        "Employee ID",
+        "Employee",
+        "Role",
+        "Pod",
+        "Date",
+        "Status",
+    ]
+    assert sum(row[5] == "WORKING" for row in csv_rows[1:]) == len(saved_entries)
+
+    excel_response = client.get(
+        f"/api/reports/rosters/{roster_id}/excel?view=company",
+        headers=headers,
+    )
+    assert excel_response.status_code == 200, excel_response.text
+    workbook = load_workbook(io.BytesIO(excel_response.content), read_only=True)
+    assert {
+        "Roster Detail",
+        "Employee Calendar",
+        "Coverage Summary",
+        "Conflict Summary",
+        "Analytics",
+        "Roster Changes",
+    }.issubset(workbook.sheetnames)
+    detail_rows = list(workbook["Roster Detail"].iter_rows(values_only=True))
+    assert sum(row[5] == "WORKING" for row in detail_rows[1:]) == len(saved_entries)
+    calendar_sheet = workbook["Employee Calendar"]
+    calendar_headers = next(calendar_sheet.iter_rows(min_row=1, max_row=1, values_only=True))
+    weekly_off_column = calendar_headers.index("2028-01-04") + 1
+    employee_calendar = next(
+        row
+        for row in calendar_sheet.iter_rows(min_row=2, values_only=True)
+        if row[0] == str(employee.id)
+    )
+    assert employee_calendar[weekly_off_column - 1] == "WEEKLY_OFF"
+    workbook.close()
+
+    analytics_response = client.get(
+        f"/api/reports/rosters/{roster_id}/analytics?view=company",
+        headers=headers,
+    )
+    assert analytics_response.status_code == 200, analytics_response.text
+    analytics = analytics_response.json()
+    assert analytics["employee_workload"][0]["shift_count"] == len(saved_entries)
+    assert any(
+        item["employee_id"] == str(employee.id)
+        for item in analytics["employee_workload"]
+    )
+    assert any(
+        item["shift_count"] == 0 for item in analytics["employee_workload"]
+    )
+    process_coverage = next(
+        item for item in analytics["process_coverage"] if item["process_id"] == str(process.id)
+    )
+    process_requirements = [
+        item for item in saved_coverage if item["process_id"] == str(process.id)
+    ]
+    assert process_coverage["total_shifts"] == len(process_requirements)
+    assert process_coverage["assigned_staff"] == sum(
+        item["assigned_staff"] for item in process_requirements
+    )
+    tuesday_offs = next(
+        item for item in analytics["weekly_off_distribution"] if item["weekday"] == 1
+    )
+    assert tuesday_offs["configured_off_occurrences"] == 4
+    assert tuesday_offs["employees"] == 1
+    filtered_analytics = client.get(
+        f"/api/reports/rosters/{roster_id}/analytics"
+        f"?view=process&process_id={process.id}&date_from=2028-01-03"
+        "&date_to=2028-01-10",
+        headers=headers,
+    )
+    assert filtered_analytics.status_code == 200, filtered_analytics.text
+    filtered_result = filtered_analytics.json()
+    assert filtered_result["date_from"] == "2028-01-03"
+    assert filtered_result["date_to"] == "2028-01-10"
+    assert sum(item["shift_count"] for item in filtered_result["employee_workload"]) == 2
+    assert filtered_result["process_coverage"][0]["total_shifts"] == 2
+
+
+def test_reporting_permissions_and_optional_google_sheets(
+    roster_system, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.services import google_sheets
+
+    client, session_factory = roster_system
+    manager_headers = _admin_headers(client)
+    employee = _employee(session_factory, "employee01@datastraw.test")
+    _add_process(session_factory, "REPORTACCESS", [employee], weekday=0)
+    generated = _generate(client, manager_headers)
+    roster_id = generated["id"]
+    employee_headers = _login_headers(
+        client,
+        employee.email,
+        "DemoEmployee!234",
+    )
+
+    hidden_drafts = client.get(
+        f"/api/reports/rosters?year={YEAR}&month={MONTH}",
+        headers=employee_headers,
+    )
+    assert hidden_drafts.status_code == 200
+    assert all(item["id"] != roster_id for item in hidden_drafts.json())
+    forbidden_export = client.get(
+        f"/api/reports/rosters/{roster_id}/csv?view=company",
+        headers=employee_headers,
+    )
+    assert forbidden_export.status_code == 403
+    _approve_and_publish(client, session_factory, manager_headers, roster_id)
+    employee_rosters = client.get(
+        f"/api/reports/rosters?year={YEAR}&month={MONTH}",
+        headers=employee_headers,
+    )
+    assert employee_rosters.status_code == 200, employee_rosters.text
+    assert any(item["id"] == roster_id for item in employee_rosters.json())
+    own_schedule = client.get(
+        f"/api/reports/rosters/{roster_id}/csv?view=employee",
+        headers=employee_headers,
+    )
+    assert own_schedule.status_code == 200, own_schedule.text
+    own_rows = list(csv.reader(io.StringIO(own_schedule.text)))
+    assert {row[0] for row in own_rows[1:]} == {str(employee.id)}
+
+    payload = {"roster_id": roster_id, "view": "company"}
+    monkeypatch.delenv("GOOGLE_SERVICE_ACCOUNT_JSON", raising=False)
+    monkeypatch.delenv("GOOGLE_SERVICE_ACCOUNT_FILE", raising=False)
+    unconfigured = client.post(
+        "/api/reports/google-sheets",
+        headers=manager_headers,
+        json=payload,
+    )
+    assert unconfigured.status_code == 503
+    assert "not configured" in unconfigured.json()["detail"]
+
+    class FakeRequest:
+        def __init__(self, value):
+            self.value = value
+
+        def execute(self):
+            return self.value
+
+    class FakeSheetsService:
+        def spreadsheets(self):
+            return self
+
+        def create(self, **_kwargs):
+            return FakeRequest(
+                {
+                    "spreadsheetId": "test-sheet-id",
+                    "spreadsheetUrl": "https://docs.google.com/spreadsheets/d/test-sheet-id",
+                }
+            )
+
+        def values(self):
+            return self
+
+        def batchUpdate(self, **_kwargs):
+            return FakeRequest({})
+
+    class FakeDriveService:
+        def __init__(self):
+            self.permission = None
+
+        def permissions(self):
+            return self
+
+        def create(self, **kwargs):
+            self.permission = kwargs
+            return FakeRequest({"id": "test-permission-id"})
+
+    monkeypatch.setattr(
+        google_sheets,
+        "_service_account_credentials",
+        lambda: object(),
+    )
+    fake_drive_service = FakeDriveService()
+    monkeypatch.setattr(
+        google_sheets,
+        "_build_sheets_service",
+        lambda _credentials: FakeSheetsService(),
+    )
+    monkeypatch.setattr(
+        google_sheets,
+        "_build_drive_service",
+        lambda _credentials: fake_drive_service,
+    )
+    exported = client.post(
+        "/api/reports/google-sheets",
+        headers=manager_headers,
+        json=payload,
+    )
+    assert exported.status_code == 200, exported.text
+    assert exported.json()["spreadsheet_id"] == "test-sheet-id"
+    assert exported.json()["spreadsheet_url"].endswith("test-sheet-id")
+    assert fake_drive_service.permission["body"] == {
+        "type": "user",
+        "role": "reader",
+        "emailAddress": "admin@datastraw.test",
+    }
+    assert fake_drive_service.permission["sendNotificationEmail"] is False
+
+    monkeypatch.setattr(
+        google_sheets,
+        "_build_sheets_service",
+        lambda _credentials: (_ for _ in ()).throw(
+            google_sheets.GoogleSheetsExportError(
+                "Google Sheets permission denied.",
+                403,
+            )
+        ),
+    )
+    permission_error = client.post(
+        "/api/reports/google-sheets",
+        headers=manager_headers,
+        json=payload,
+    )
+    assert permission_error.status_code == 403
+    assert "permission denied" in permission_error.json()["detail"].lower()

@@ -35,6 +35,8 @@ from app.schemas.rosters import (
     RosterGenerationResponse,
     RosterRegenerationInput,
     RosterConflictResponse,
+    RosterConflictExplanationInput,
+    RosterConflictExplanationResponse,
     RosterSummary,
     ResolveRosterConflictInput,
 )
@@ -45,6 +47,7 @@ from app.services.roster_generation import (
 from app.services.roster_conflicts import (
     detect_roster_conflicts,
 )
+from app.services.ai_explanations import explain_roster_conflict
 from app.services.roster_editing import (
     RosterEditValidationError,
     apply_roster_edit,
@@ -614,6 +617,31 @@ def list_roster_conflicts(
             RosterConflict.conflict_type,
         )
     ).all()
+
+
+@router.post(
+    "/{roster_id}/conflicts/{conflict_id}/explain",
+    response_model=RosterConflictExplanationResponse,
+)
+def explain_conflict(
+    roster_id: UUID,
+    conflict_id: UUID,
+    payload: RosterConflictExplanationInput,
+    db: Session = Depends(get_db),
+    _: Employee = Depends(ROSTER_ACCESS),
+) -> RosterConflictExplanationResponse:
+    roster = db.get(RosterVersion, roster_id)
+    if roster is None:
+        raise HTTPException(status_code=404, detail="Roster version not found")
+    conflict = db.get(RosterConflict, conflict_id)
+    if conflict is None or conflict.roster_version_id != roster_id:
+        raise HTTPException(status_code=404, detail="Roster conflict not found")
+    return explain_roster_conflict(
+        db,
+        roster,
+        conflict,
+        payload.proposed_backup_employee_id,
+    )
 
 
 @router.post(

@@ -10,6 +10,7 @@ from app.routers import (
     leaves,
     notifications,
     pods,
+    reports,
     roster_approvals,
     rosters,
 )
@@ -33,6 +34,7 @@ app.include_router(rosters.router)
 app.include_router(roster_approvals.router)
 app.include_router(notifications.router)
 app.include_router(dashboard.router)
+app.include_router(reports.router)
 
 
 @app.get("/api/health")

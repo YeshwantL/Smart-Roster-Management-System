@@ -31,6 +31,22 @@ SMTP email delivery is optional. Configure `SMTP_HOST`, `SMTP_PORT`,
 enable email copies of notifications. In-app notifications remain available
 through the API when SMTP is not configured or unavailable.
 
+AI-assisted conflict explanations are optional. Set `AI_API_KEY`,
+`AI_MODEL_PROVIDER`, `AI_MODEL`, and `AI_BASE_URL` to enable an OpenAI-compatible
+chat-completions provider. Explanations use anonymized conflict context; employee
+names, IDs, and contact details are not sent. The deterministic scheduler and
+validator remain authoritative, and missing keys/provider failures fall back to
+the stored deterministic explanation.
+
+Reporting exports use OpenPyXL for Excel workbooks and the official Google
+Sheets API client for optional Sheets exports. CSV and Excel work without Google
+credentials. For Sheets, configure either `GOOGLE_SERVICE_ACCOUNT_JSON` with
+service-account JSON content or `GOOGLE_SERVICE_ACCOUNT_FILE` with a secure
+file path in the backend environment. Enable the Google Sheets API for the
+service-account project. The integration also uses the Drive API to grant the
+exporting user read-only access to the created sheet. Credentials are never
+stored in source control.
+
 Database configuration uses `DATABASE_URL`. The supplied `.env.example` selects SQLite at `sqlite:///./datastraw.db`. For PostgreSQL, replace it with a SQLAlchemy URL such as `postgresql+psycopg://user:password@localhost:5432/datastraw`; install and start PostgreSQL separately. The application uses the same models and session dependency for either database.
 
 Run migrations and seed the development data:
@@ -107,12 +123,20 @@ Key API routes:
 | `POST /api/rosters/{roster_id}/regenerate` | Generate an unpublished, review-required roster for an impact |
 | `POST /api/rosters/{roster_id}/conflicts/scan` | Persist hard conflicts and soft preference warnings with ranked backups |
 | `GET /api/rosters/{roster_id}/conflicts` | Filter conflicts by type, severity, status, or hard/soft classification |
+| `GET /api/reports/rosters` | List reportable roster versions within the caller's role scope |
+| `GET /api/reports/rosters/{roster_id}/csv` | Download a role-scoped roster CSV |
+| `GET /api/reports/rosters/{roster_id}/excel` | Download a formatted Excel workbook |
+| `POST /api/reports/google-sheets` | Export a selected roster version to Google Sheets |
+| `GET /api/reports/rosters/{roster_id}/analytics` | Read workload, weekly-off, weekend, coverage, conflict, and change reports |
+| `POST /api/rosters/{roster_id}/conflicts/{conflict_id}/explain` | Explain a persisted conflict using advisory AI or deterministic fallback |
 | `POST /api/rosters/{roster_id}/conflicts/{conflict_id}/resolve` | Revalidate a selected backup into a review-required draft |
 | `GET /api/dashboard?year=YYYY&month=M` | Role-scoped live roster entries, metrics, workload/coverage summaries, and unresolved conflicts |
 
 Roster generation uses hard coverage/capacity constraints and soft fairness objectives. Alternative scores expose weekly-off, working-day, workload, weekend, holiday, shift, preference, and coverage measures. Generation creates an unpublished draft. Each Pod Lead reviews only the shifts for their own pod; an Operations Manager can publish only after all assigned pods approve. A Pod Lead may request changes with a required comment. Approval decisions and publication are timestamped in the roster history. Employees see only published schedules relevant to them.
 
 Roster editing, publication, and conflict management are restricted to administrators and operations managers. Manual edits and backup recommendations create separate versions, validate hard constraints, and enter the same pod-review workflow. Leave decisions, availability and schedule changes, and important conflicts create in-app notifications; the authenticated notification API is polled by the frontend because no WebSocket service is configured. Optional SMTP delivery does not affect in-app notification persistence. Leave approvals, availability, assignment, weekly-off, holiday, and operating-rule changes create impact recommendations without silently modifying published entries. Regeneration retains the published roster as the continuity reference and creates a review-required draft. Process assignments have effective dates; legacy assignments migrate with a start date of `1900-01-01`.
+
+Conflict explanations preserve the deterministic conflict separately from the optional AI narrative. AI output is advisory only: it cannot change assignments, validate or publish a roster, and infeasible solver results always use the deterministic fallback.
 
 The dashboard reads published roster entries and stored coverage/conflict data from the same version. Filters accept month, date range, employee, pod, brand, process, search text, and sort order. Administrators and operations managers receive company-wide data; pod leads are scoped to their pod, and employees only see their own roster.
 
