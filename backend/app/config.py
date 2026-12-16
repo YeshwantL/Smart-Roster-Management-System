@@ -17,6 +17,8 @@ class Settings:
     smtp_use_tls: bool
     smtp_timeout_seconds: int
     ai_api_key: str
+    gemini_api_key: str
+    gemini_model: str
     ai_model_provider: str
     ai_model: str
     ai_base_url: str
@@ -83,6 +85,9 @@ def get_settings() -> Settings:
         in {"true", "1", "yes"},
         smtp_timeout_seconds=smtp_timeout_seconds,
         ai_api_key=os.getenv("AI_API_KEY", "").strip(),
+        gemini_api_key=os.getenv("GEMINI_API_KEY", "").strip(),
+        gemini_model=os.getenv("GEMINI_MODEL", "gemini-4-hydrogen").strip()
+        or "gemini-4-hydrogen",
         ai_model_provider=os.getenv(
             "AI_MODEL_PROVIDER", "openai_compatible"
         ).strip().lower(),

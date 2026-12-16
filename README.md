@@ -31,12 +31,29 @@ SMTP email delivery is optional. Configure `SMTP_HOST`, `SMTP_PORT`,
 enable email copies of notifications. In-app notifications remain available
 through the API when SMTP is not configured or unavailable.
 
-AI-assisted conflict explanations are optional. Set `AI_API_KEY`,
-`AI_MODEL_PROVIDER`, `AI_MODEL`, and `AI_BASE_URL` to enable an OpenAI-compatible
-chat-completions provider. Explanations use anonymized conflict context; employee
-names, IDs, and contact details are not sent. The deterministic scheduler and
-validator remain authoritative, and missing keys/provider failures fall back to
-the stored deterministic explanation.
+AI-assisted conflict explanations are optional. To use Gemini, add `GEMINI_API_KEY`
+to `backend\.env`; a configured Gemini key takes precedence over `AI_API_KEY`.
+The backend uses Gemini's OpenAI-compatible Chat Completions endpoint with
+`GEMINI_MODEL` (default `gemini-4-hydrogen`; see Google's
+[OpenAI compatibility guide](https://aistudio.google.com/docs/openai)), so no
+Gemini SDK is required. The
+existing generic provider remains available through `AI_API_KEY`,
+`AI_MODEL_PROVIDER`, `AI_MODEL`, and `AI_BASE_URL`. Explanations use anonymized
+conflict context; employee names, IDs, and contact details are not sent. The
+deterministic scheduler and validator remain authoritative, and missing keys,
+invalid credentials, quota limits, unavailable models, network failures, and
+invalid model responses all retain deterministic fallback behavior.
+
+The backend `.env` is ignored by Git. After adding a key, run the safe connectivity
+check from `backend\`:
+
+```powershell
+python -m app.services.gemini_connectivity
+```
+
+It reads the backend `.env`, makes a minimal Gemini request, validates the expected
+response shape, and prints only success/failure status and model—not the key or
+completion text.
 
 Reporting exports use OpenPyXL for Excel workbooks and the official Google
 Sheets API client for optional Sheets exports. CSV and Excel work without Google

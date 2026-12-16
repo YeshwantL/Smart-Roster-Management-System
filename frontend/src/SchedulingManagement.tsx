@@ -72,6 +72,10 @@ function SchedulingManagement({
   const [notice, setNotice] = useState("");
   const [isLoading, setIsLoading] = useState(true);
 
+  useEffect(() => {
+    setPanel(initialPanel);
+  }, [initialPanel]);
+
   const loadReferenceData = useCallback(async () => {
     setIsLoading(true);
     setError("");

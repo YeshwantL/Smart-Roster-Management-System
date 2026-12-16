@@ -335,8 +335,11 @@ export interface RosterConflict {
   is_hard_constraint: boolean;
   work_date: string;
   brand_id: string | null;
+  brand_name: string | null;
   process_id: string | null;
+  process_name: string | null;
   employee_id: string | null;
+  employee_name: string | null;
   affected_entry_id: string | null;
   related_entry_id: string | null;
   operating_rule_id: string | null;

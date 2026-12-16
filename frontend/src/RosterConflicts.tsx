@@ -264,7 +264,6 @@ function RosterConflicts({ token, user }: Props) {
       ) : (
         <div className="conflict-list">
           {visibleConflicts.map((conflict) => {
-            const canUseBackup = canResolve && conflict.resolution_status === "OPEN" && conflict.backup_recommendations.length > 0;
             const explanation = explanations[conflict.id];
             return (
               <article className={`panel conflict-card severity-${conflict.severity.toLowerCase()}`} key={conflict.id}>

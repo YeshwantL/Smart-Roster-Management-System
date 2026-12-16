@@ -14,6 +14,11 @@ from app.models import Base
 from app.services.seed import seed_data
 
 
+@pytest.fixture(autouse=True)
+def clear_gemini_api_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+
+
 @pytest.fixture(scope="session")
 def test_engine():
     engine = create_database_engine("sqlite+pysqlite:///:memory:")

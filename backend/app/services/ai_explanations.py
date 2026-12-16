@@ -2,7 +2,7 @@ import json
 import logging
 import re
 from typing import Any
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 from uuid import UUID
@@ -29,9 +29,15 @@ from app.schemas.rosters import (
 
 logger = logging.getLogger(__name__)
 
+_GEMINI_OPENAI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai"
+
 
 class AIProviderError(RuntimeError):
-    pass
+    def __init__(
+        self, message: str, *, fallback_reason: str | None = None
+    ) -> None:
+        super().__init__(message)
+        self.fallback_reason = fallback_reason
 
 
 class _CandidateExplanation(BaseModel):
@@ -316,7 +322,7 @@ def _request_completion(
     timeout_seconds: int,
     context: dict[str, Any],
 ) -> str:
-    if provider not in {"openai", "openai_compatible"}:
+    if provider not in {"openai", "openai_compatible", "gemini"}:
         raise AIProviderError(f"Unsupported AI model provider: {provider}")
     parsed_base_url = urlsplit(base_url)
     if (
@@ -368,8 +374,16 @@ def _request_completion(
     try:
         with urlopen(request, timeout=timeout_seconds) as response:
             raw_response = response.read(65537)
+    except HTTPError as exc:
+        raise AIProviderError(
+            "AI provider rejected the request.",
+            fallback_reason=_http_error_fallback_reason(exc),
+        ) from exc
     except (TimeoutError, URLError, OSError) as exc:
-        raise AIProviderError("AI provider request failed.") from exc
+        raise AIProviderError(
+            "AI provider request failed.",
+            fallback_reason="PROVIDER_UNAVAILABLE",
+        ) from exc
     if len(raw_response) > 65536:
         raise AIProviderError("AI provider response exceeded the size limit.")
     try:
@@ -386,6 +400,53 @@ def _request_completion(
     if not isinstance(content, str):
         raise AIProviderError("AI provider returned non-text content.")
     return content
+
+
+def _http_error_fallback_reason(error: HTTPError) -> str:
+    try:
+        payload = json.loads(error.read(4096))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        payload = {}
+
+    provider_error = payload.get("error") if isinstance(payload, dict) else None
+    if not isinstance(provider_error, dict):
+        provider_error = {}
+    error_status = str(provider_error.get("status", "")).upper()
+    error_message = str(provider_error.get("message", "")).lower()
+    details = provider_error.get("details")
+    error_reasons = {
+        str(detail.get("reason", "")).upper()
+        for detail in details
+        if isinstance(detail, dict)
+    } if isinstance(details, list) else set()
+
+    if error.code == 429 or error_status in {
+        "RESOURCE_EXHAUSTED",
+        "QUOTA_EXCEEDED",
+    } or error_reasons.intersection(
+        {"RESOURCE_EXHAUSTED", "QUOTA_EXCEEDED", "RATE_LIMIT_EXCEEDED"}
+    ):
+        return "QUOTA_EXCEEDED"
+    if (
+        error.code == 404
+        or error_status == "NOT_FOUND"
+        or "MODEL_NOT_FOUND" in error_reasons
+        or ("model" in error_message and "not found" in error_message)
+    ):
+        return "MODEL_UNAVAILABLE"
+    if (
+        error.code == 401
+        or error_status == "UNAUTHENTICATED"
+        or "API_KEY_INVALID" in error_reasons
+        or "api key not valid" in error_message
+        or "invalid api key" in error_message
+    ):
+        return "INVALID_API_KEY"
+    if error.code == 403 or error_status == "PERMISSION_DENIED":
+        return "PERMISSION_DENIED"
+    if error.code == 400:
+        return "INVALID_PROVIDER_REQUEST"
+    return "PROVIDER_UNAVAILABLE"
 
 
 def explain_roster_conflict(
@@ -421,7 +482,7 @@ def explain_roster_conflict(
             change_summary,
             reason,
         )
-    if not settings.ai_api_key:
+    if not settings.gemini_api_key and not settings.ai_api_key:
         return _fallback_response(
             roster,
             conflict,
@@ -431,6 +492,16 @@ def explain_roster_conflict(
             change_summary,
             "MISSING_API_KEY",
         )
+    if settings.gemini_api_key:
+        provider = "gemini"
+        base_url = _GEMINI_OPENAI_BASE_URL
+        api_key = settings.gemini_api_key
+        model = settings.gemini_model
+    else:
+        provider = settings.ai_model_provider
+        base_url = settings.ai_base_url
+        api_key = settings.ai_api_key
+        model = settings.ai_model
 
     context: dict[str, Any] = {
         "conflict_type": conflict.conflict_type.value,
@@ -473,10 +544,10 @@ def explain_roster_conflict(
     }
     try:
         content = _request_completion(
-            provider=settings.ai_model_provider,
-            base_url=settings.ai_base_url,
-            api_key=settings.ai_api_key,
-            model=settings.ai_model,
+            provider=provider,
+            base_url=base_url,
+            api_key=api_key,
+            model=model,
             timeout_seconds=settings.ai_timeout_seconds,
             context=context,
         )
@@ -513,7 +584,9 @@ def explain_roster_conflict(
             )
     except AIProviderError as exc:
         message = str(exc).lower()
-        if "unsupported ai model provider" in message:
+        if exc.fallback_reason is not None:
+            fallback_reason = exc.fallback_reason
+        elif "unsupported ai model provider" in message:
             fallback_reason = "UNSUPPORTED_PROVIDER"
         elif any(
             marker in message

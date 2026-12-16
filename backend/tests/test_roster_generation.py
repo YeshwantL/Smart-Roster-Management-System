@@ -2020,6 +2020,84 @@ def test_ai_conflict_explanation_is_grounded_and_anonymized(
     assert result["coverage_explanation"] == "Two staff are required, but none are assigned."
 
 
+def test_gemini_key_selects_compatible_backend_without_leaking_secret(
+    roster_system,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from app.services import ai_explanations
+
+    client, roster_id, conflict_id, _ = _create_conflict_explanation_case(roster_system)
+    secret = "hidden-gemini-test-key"
+    monkeypatch.setenv("GEMINI_API_KEY", secret)
+    monkeypatch.setenv("GEMINI_MODEL", "gemini-4-hydrogen")
+    monkeypatch.setenv("AI_API_KEY", "legacy-test-key")
+    monkeypatch.setenv("AI_MODEL_PROVIDER", "openai_compatible")
+    monkeypatch.setenv("AI_BASE_URL", "https://legacy.example/v1")
+    monkeypatch.setenv("AI_MODEL", "legacy-model")
+    captured: dict = {}
+
+    def fake_completion(**kwargs) -> str:
+        captured.update(kwargs)
+        return json.dumps(
+            {
+                "explanation": "The day shift is short of its configured staffing minimum.",
+                "coverage_explanation": "Two staff are required, but none are assigned.",
+                "backup_assessments": [
+                    {
+                        "candidate_number": 1,
+                        "explanation": "The candidate meets the recorded checks.",
+                    }
+                ],
+                "next_steps": ["Review and revalidate any proposed edit."],
+                "change_summary": "No roster edits are recorded for this version.",
+            }
+        )
+
+    monkeypatch.setattr(ai_explanations, "_request_completion", fake_completion)
+    response = _request_conflict_explanation(client, roster_id, conflict_id)
+
+    assert response.status_code == 200
+    assert response.json()["explanation_source"] == "AI"
+    assert captured["provider"] == "gemini"
+    assert (
+        captured["base_url"]
+        == "https://generativelanguage.googleapis.com/v1beta/openai"
+    )
+    assert captured["api_key"] == secret
+    assert captured["model"] == "gemini-4-hydrogen"
+    assert secret not in response.text
+    assert secret not in caplog.text
+
+
+def test_gemini_quota_error_uses_deterministic_api_fallback(
+    roster_system,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from app.services import ai_explanations
+
+    client, roster_id, conflict_id, _ = _create_conflict_explanation_case(roster_system)
+    secret = "hidden-gemini-test-key"
+    monkeypatch.setenv("GEMINI_API_KEY", secret)
+
+    def quota_exceeded(**kwargs) -> str:
+        raise ai_explanations.AIProviderError(
+            "AI provider rejected the request.",
+            fallback_reason="QUOTA_EXCEEDED",
+        )
+
+    monkeypatch.setattr(ai_explanations, "_request_completion", quota_exceeded)
+    response = _request_conflict_explanation(client, roster_id, conflict_id)
+
+    assert response.status_code == 200
+    result = response.json()
+    assert result["explanation_source"] == "DETERMINISTIC_FALLBACK"
+    assert result["fallback_reason"] == "QUOTA_EXCEEDED"
+    assert secret not in response.text
+    assert secret not in caplog.text
+
+
 def test_unrecommended_proposed_replacement_is_not_claimed_suitable(roster_system) -> None:
     client, session_factory = roster_system
     _, roster_id, conflict_id, recommended_employee = (
@@ -2072,6 +2150,7 @@ def test_missing_ai_key_uses_fallback_without_calling_provider(
 
     client, roster_id, conflict_id, _ = _create_conflict_explanation_case(roster_system)
     monkeypatch.delenv("AI_API_KEY", raising=False)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
 
     def unexpected_call(**kwargs) -> str:
         pytest.fail(f"provider must not be called without an API key: {kwargs}")
