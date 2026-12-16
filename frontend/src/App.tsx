@@ -1,10 +1,12 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { getCurrentUser, login, type CurrentUser } from "./api";
+import DashboardViews from "./DashboardViews";
+import RosterConflicts from "./RosterConflicts";
 import RosterGeneration from "./RosterGeneration";
 import SchedulingManagement from "./SchedulingManagement";
 
 type HealthStatus = "checking" | "online" | "offline";
-type DashboardPage = "overview" | "calendars" | "availability" | "leave" | "approvals" | "rosters";
+type DashboardPage = "overview" | "roster-views" | "calendars" | "availability" | "leave" | "approvals" | "rosters" | "conflicts";
 type DashboardProps = {
   token: string;
   user: CurrentUser;
@@ -13,17 +15,13 @@ type DashboardProps = {
 
 const navigation = [
   { icon: "▦", label: "Overview", page: "overview" as const },
+  { icon: "▧", label: "Roster views", page: "roster-views" as const },
   { icon: "▤", label: "Schedule", page: "calendars" as const },
   { icon: "♙", label: "Team", page: "availability" as const },
   { icon: "◷", label: "Time off", page: "leave" as const },
   { icon: "✓", label: "Approvals", page: "approvals" as const },
   { icon: "▦", label: "Monthly roster", page: "rosters" as const },
-];
-
-const shifts = [
-  { time: "07:00 – 15:00", name: "Morning shift", team: "12 team members", coverage: "92%", color: "mint" },
-  { time: "15:00 – 23:00", name: "Evening shift", team: "9 team members", coverage: "78%", color: "lavender" },
-  { time: "23:00 – 07:00", name: "Night shift", team: "6 team members", coverage: "100%", color: "peach" },
+  { icon: "⚑", label: "Conflicts", page: "conflicts" as const },
 ];
 
 function App() {
@@ -145,9 +143,8 @@ function Dashboard({ token, user, onLogout }: DashboardProps) {
   const canGenerateRoster = user.role === "ADMIN" || user.role === "OPERATIONS_MANAGER";
   const availableNavigation = canGenerateRoster
     ? navigation
-    : navigation.filter((item) => item.page !== "rosters");
+    : navigation.filter((item) => item.page !== "rosters" && item.page !== "conflicts");
   const apiBaseUrl = import.meta.env.VITE_API_BASE_URL ?? "http://localhost:8000";
-  const firstName = user.full_name.split(" ")[0];
   const initials = user.full_name
     .split(" ")
     .map((part) => part[0])
@@ -184,7 +181,7 @@ function Dashboard({ token, user, onLogout }: DashboardProps) {
         <div className="workspace-label">WORKSPACE</div>
         <button className="workspace-switcher">
           <span className="workspace-avatar">N</span>
-          <span className="workspace-name">Northstar Care<small>Organization</small></span>
+          <span className="workspace-name">DataStraw<small>Workspace</small></span>
           <span className="chevron">⌄</span>
         </button>
         <div className="nav-label">MENU</div>
@@ -233,88 +230,25 @@ function Dashboard({ token, user, onLogout }: DashboardProps) {
 
         <div className="page-content">
           {activePage === "overview" ? (
-            <>
-          <section className="welcome-row">
-            <div>
-              <div className="eyebrow">
-                {new Intl.DateTimeFormat("en-US", {
-                  weekday: "long",
-                  month: "long",
-                  day: "numeric",
-                  year: "numeric",
-                }).format(new Date()).toUpperCase()}
-              </div>
-              <h1>Good morning, {firstName} <span>✦</span></h1>
-              <p className="welcome-copy">Here’s what’s happening with your team today.</p>
-            </div>
-            <button className="primary-button" onClick={() => setActivePage("calendars")}>Manage calendars <span>→</span></button>
-          </section>
-
-          <section className="metrics-grid" aria-label="Team overview">
-            <article className="metric-card">
-              <div className="metric-heading"><span>Team members</span><span className="metric-icon green">♙</span></div>
-              <div className="metric-value">48 <span className="metric-change">↑ 4.2%</span></div>
-              <div className="metric-caption">Compared to last month</div>
-              <div className="mini-avatars"><i>JD</i><i>SK</i><i>ML</i><i>+45</i></div>
-            </article>
-            <article className="metric-card">
-              <div className="metric-heading"><span>Shifts this week</span><span className="metric-icon lilac">◷</span></div>
-              <div className="metric-value">126 <span className="metric-change">↑ 8.1%</span></div>
-              <div className="metric-caption">Across all departments</div>
-              <div className="metric-bar"><span /></div>
-            </article>
-            <article className="metric-card">
-              <div className="metric-heading"><span>Coverage rate</span><span className="metric-icon amber">▤</span></div>
-              <div className="metric-value">94.8<span className="metric-unit">%</span> <span className="metric-change">↑ 2.4%</span></div>
-              <div className="metric-caption">Target is 95% coverage</div>
-              <div className="metric-bar amber-bar"><span /></div>
-            </article>
-            <article className="metric-card">
-              <div className="metric-heading"><span>Pending requests</span><span className="metric-icon pink">♧</span></div>
-              <div className="metric-value">7 <span className="metric-note">needs review</span></div>
-              <div className="metric-caption">Time off and shift swaps</div>
-              <a className="review-link" href="#">Review requests <span>→</span></a>
-            </article>
-          </section>
-
-          <section className="content-grid">
-            <article className="panel schedule-panel">
-              <div className="panel-heading">
-                <div><h2>Today’s schedule</h2><p>All departments · 3 shifts</p></div>
-                <button className="text-button">View schedule <span>→</span></button>
-              </div>
-              <div className="shift-list">
-                {shifts.map((shift) => (
-                  <div className="shift-row" key={shift.name}>
-                    <span className={`shift-indicator ${shift.color}`} />
-                    <div className="shift-info"><strong>{shift.name}</strong><span>{shift.time}</span></div>
-                    <div className="shift-team"><span className="tiny-avatars">● ● ●</span><span>{shift.team}</span></div>
-                    <div className="coverage"><strong>{shift.coverage}</strong><span>coverage</span></div>
-                    <span className="row-arrow">›</span>
-                  </div>
-                ))}
-              </div>
-              <div className="schedule-footer"><span><i className="legend-dot green-dot" /> On track</span><span><i className="legend-dot amber-dot" /> Needs attention</span></div>
-            </article>
-
-            <article className="panel activity-panel">
-              <div className="panel-heading">
-                <div><h2>Team activity</h2><p>Latest updates from your team</p></div>
-                <button className="more-button" aria-label="More activity options">···</button>
-              </div>
-              <div className="activity-list">
-                <div className="activity-item"><span className="activity-avatar blue">JD</span><div><p><strong>Jamie Davis</strong> requested time off</p><span>Today, 9:42 AM · Oct 28 – 30</span></div><span className="activity-tag pending">Pending</span></div>
-                <div className="activity-item"><span className="activity-avatar orange">SK</span><div><p><strong>Sam Kim</strong> swapped a shift with <strong>Riley</strong></p><span>Today, 8:16 AM · Evening shift</span></div><span className="activity-tag approved">Approved</span></div>
-                <div className="activity-item"><span className="activity-avatar purple">ML</span><div><p><strong>Morgan Lee</strong> completed onboarding</p><span>Yesterday, 4:30 PM · New team member</span></div></div>
-              </div>
-              <button className="activity-footer">View all activity <span>→</span></button>
-            </article>
-          </section>
-
-          <footer className="page-footer"><span>© 2024 DataStraw</span><span>Smart scheduling, made simple.</span><a href="mailto:support@datastraw.example">Help & support</a></footer>
-            </>
+            <DashboardViews
+              token={token}
+              user={user}
+              mode="overview"
+              onOpenRosterViews={() => setActivePage("roster-views")}
+              onOpenConflicts={() => setActivePage("conflicts")}
+            />
+          ) : activePage === "roster-views" ? (
+            <DashboardViews
+              token={token}
+              user={user}
+              mode="views"
+              onOpenRosterViews={() => setActivePage("roster-views")}
+              onOpenConflicts={() => setActivePage("conflicts")}
+            />
           ) : activePage === "rosters" && canGenerateRoster ? (
             <RosterGeneration token={token} user={user} />
+          ) : activePage === "conflicts" && canGenerateRoster ? (
+            <RosterConflicts token={token} user={user} />
           ) : (
             <SchedulingManagement
               token={token}

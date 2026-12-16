@@ -34,11 +34,17 @@ from app.models import (
 )
 
 SOLVER_TIME_LIMIT_SECONDS = 20.0
+ALTERNATIVE_TIME_LIMIT_SECONDS = 10.0
 DIAGNOSTIC_TIME_LIMIT_SECONDS = 5.0
+ALTERNATIVE_COUNT = 3
 ASSIGNMENT_COST = 5_000
 CONTINUITY_COST = 25_000
 PREFERRED_OFF_COST = 300
 WEEKEND_BALANCE_COST = 150
+WEEKLY_OFF_BALANCE_COST = 500
+WORKING_DAYS_BALANCE_COST = 300
+HOLIDAY_BALANCE_COST = 1_000
+SHIFT_BALANCE_COST = 500
 CONSECUTIVE_DAYS_COST = 10_000
 
 
@@ -85,9 +91,20 @@ class SchedulingProblem:
     employees: dict[UUID, Employee]
     dates: tuple[date, ...]
     requirements: tuple[CoverageRequirement, ...]
+    holiday_dates: frozenset[date]
     previous_assignments: set[tuple[UUID, date, UUID, UUID]]
     preferences: dict[UUID, dict[int, int]]
     invalid_diagnostics: list[dict[str, Any]]
+
+
+@dataclass
+class SolverCandidate:
+    status: RosterSolverStatus
+    wall_time: float
+    objective_value: int | None
+    selected: list[tuple[CoverageRequirement, Employee]]
+    assigned_by_requirement: dict[tuple[date, UUID], int]
+    diagnostics: list[dict[str, Any]]
 
 
 def _minutes(value: time) -> int:
@@ -187,7 +204,7 @@ def _build_problem(
     processes = {process.id: (process, brand) for process, brand in process_rows}
     process_ids = set(processes)
     if not process_ids:
-        return SchedulingProblem(employees, dates, (), set(), {}, [])
+        return SchedulingProblem(employees, dates, (), frozenset(), set(), {}, [])
 
     rules_by_process_weekday: dict[tuple[UUID, int], list[OperatingRule]] = defaultdict(list)
     rules = db.scalars(
@@ -239,17 +256,21 @@ def _build_problem(
         ).all()
     } if holiday_ids else {}
 
-    assignments_by_process: dict[UUID, set[UUID]] = defaultdict(set)
+    assignments_by_process: dict[UUID, list[EmployeeAssignment]] = defaultdict(list)
     for assignment in db.scalars(
         select(EmployeeAssignment).where(
             EmployeeAssignment.process_id.in_(process_ids),
-            EmployeeAssignment.is_active.is_(True),
+            EmployeeAssignment.effective_from <= last_date,
+            or_(
+                EmployeeAssignment.effective_to.is_(None),
+                EmployeeAssignment.effective_to >= first_date,
+            ),
             EmployeeAssignment.employee_id.in_(set(employees))
             if employees
             else False,
         )
     ).all():
-        assignments_by_process[assignment.process_id].add(assignment.employee_id)
+        assignments_by_process[assignment.process_id].append(assignment)
 
     availability_by_employee_day: dict[
         tuple[UUID, int], list[EmployeeAvailability]
@@ -378,7 +399,17 @@ def _build_problem(
                 if rule.min_staff <= 0:
                     continue
                 candidates: list[Employee] = []
-                for employee_id in assignments_by_process.get(process_id, set()):
+                for assignment in assignments_by_process.get(process_id, []):
+                    if (
+                        not assignment.is_active
+                        or assignment.effective_from > work_date
+                        or (
+                            assignment.effective_to is not None
+                            and assignment.effective_to < work_date
+                        )
+                    ):
+                        continue
+                    employee_id = assignment.employee_id
                     employee = employees.get(employee_id)
                     if employee is None:
                         continue
@@ -451,6 +482,7 @@ def _build_problem(
         employees=employees,
         dates=dates,
         requirements=tuple(requirements),
+        holiday_dates=frozenset(holidays_by_date),
         previous_assignments=previous_assignments,
         preferences=dict(preferences),
         invalid_diagnostics=invalid_diagnostics,
@@ -496,6 +528,9 @@ def _make_model(
         tuple[UUID, int, int], list[tuple[int, cp_model.IntVar]]
     ] = defaultdict(list)
     employee_weekend_vars: dict[UUID, list[cp_model.IntVar]] = defaultdict(list)
+    employee_shift_vars: dict[
+        tuple[UUID, str], list[cp_model.IntVar]
+    ] = defaultdict(list)
     employee_workload_vars: dict[UUID, list[tuple[int, cp_model.IntVar]]] = defaultdict(list)
     pod_workload_vars: dict[UUID, list[tuple[int, cp_model.IntVar]]] = defaultdict(list)
     overlap_groups: dict[tuple[UUID, date], list[tuple[CoverageRequirement, cp_model.IntVar]]] = defaultdict(list)
@@ -512,6 +547,7 @@ def _make_model(
         year, week, _ = work_date.isocalendar()
         employee_week_vars[(employee_id, year, week)].append((duration, variable))
         employee_workload_vars[employee_id].append((duration, variable))
+        employee_shift_vars[(employee_id, requirement.rule.shift_code)].append(variable)
         pod_workload_vars[problem.employees[employee_id].pod_id].append(
             (duration, variable)
         )
@@ -591,6 +627,30 @@ def _make_model(
             )
             objective_terms.append(pod_deviation)
 
+    eligible_by_week: dict[tuple[int, int], set[UUID]] = defaultdict(set)
+    requirements_by_week: dict[
+        tuple[int, int], list[CoverageRequirement]
+    ] = defaultdict(list)
+    eligible_by_shift: dict[str, set[UUID]] = defaultdict(set)
+    requirements_by_shift: dict[str, list[CoverageRequirement]] = defaultdict(list)
+    holiday_requirements: list[CoverageRequirement] = []
+    eligible_for_holidays: set[UUID] = set()
+    for requirement in problem.requirements:
+        week_key = requirement.work_date.isocalendar()[:2]
+        requirements_by_week[week_key].append(requirement)
+        eligible_by_week[week_key].update(
+            employee.id for employee in requirement.candidates
+        )
+        requirements_by_shift[requirement.rule.shift_code].append(requirement)
+        eligible_by_shift[requirement.rule.shift_code].update(
+            employee.id for employee in requirement.candidates
+        )
+        if requirement.work_date in problem.holiday_dates:
+            holiday_requirements.append(requirement)
+            eligible_for_holidays.update(
+                employee.id for employee in requirement.candidates
+            )
+
     for variable in assignment_vars.values():
         objective_terms.append(ASSIGNMENT_COST * variable)
 
@@ -625,6 +685,21 @@ def _make_model(
                     * max(1, 4 - preference_rank)
                     * worked
                 )
+
+        total_work_days = sum(
+            worked_days[(employee_id, work_date)]
+            for work_date in problem.dates
+        )
+        target_work_days = sum(
+            requirement.min_staff for requirement in problem.requirements
+        ) // max(1, len(eligible_employee_ids))
+        workday_deviation = model.NewIntVar(
+            0,
+            max(len(problem.dates), target_work_days),
+            f"workday_deviation_{employee_id}",
+        )
+        model.AddAbsEquality(workday_deviation, total_work_days - target_work_days)
+        objective_terms.append(WORKING_DAYS_BALANCE_COST * workday_deviation)
 
         workload = model.NewIntVar(
             0,
@@ -695,6 +770,66 @@ def _make_model(
                 )
                 objective_terms.append(CONSECUTIVE_DAYS_COST * violation)
 
+    for week_key, eligible_ids in eligible_by_week.items():
+        target_work_days = sum(
+            requirement.min_staff
+            for requirement in requirements_by_week[week_key]
+        ) // max(1, len(eligible_ids))
+        for employee_id in eligible_ids:
+            week_workdays = [
+                worked_days[(employee_id, work_date)]
+                for work_date in problem.dates
+                if work_date.isocalendar()[:2] == week_key
+            ]
+            deviation = model.NewIntVar(
+                0,
+                max(len(week_workdays), target_work_days),
+                f"weekly_off_deviation_{week_key}_{employee_id}",
+            )
+            model.AddAbsEquality(
+                deviation, sum(week_workdays) - target_work_days
+            )
+            objective_terms.append(WEEKLY_OFF_BALANCE_COST * deviation)
+
+    if eligible_for_holidays:
+        target_holiday_shifts = sum(
+            requirement.min_staff for requirement in holiday_requirements
+        ) // len(eligible_for_holidays)
+        for employee_id in eligible_for_holidays:
+            employee_holiday_shifts = [
+                variable
+                for (work_date, rule_id, assigned_employee_id), variable
+                in assignment_vars.items()
+                if assigned_employee_id == employee_id
+                and work_date in problem.holiday_dates
+            ]
+            deviation = model.NewIntVar(
+                0,
+                max(len(employee_holiday_shifts), target_holiday_shifts),
+                f"holiday_deviation_{employee_id}",
+            )
+            model.AddAbsEquality(
+                deviation, sum(employee_holiday_shifts) - target_holiday_shifts
+            )
+            objective_terms.append(HOLIDAY_BALANCE_COST * deviation)
+
+    for shift_code, eligible_ids in eligible_by_shift.items():
+        target_shift_count = sum(
+            requirement.min_staff
+            for requirement in requirements_by_shift[shift_code]
+        ) // max(1, len(eligible_ids))
+        for employee_id in eligible_ids:
+            shift_variables = employee_shift_vars.get(
+                (employee_id, shift_code), []
+            )
+            deviation = model.NewIntVar(
+                0,
+                max(len(shift_variables), target_shift_count),
+                f"shift_deviation_{shift_code}_{employee_id}",
+            )
+            model.AddAbsEquality(deviation, sum(shift_variables) - target_shift_count)
+            objective_terms.append(SHIFT_BALANCE_COST * deviation)
+
     model.Minimize(sum(objective_terms))
     return model, assignment_vars, shortage_vars
 
@@ -757,102 +892,295 @@ def _infeasibility_diagnostics(
     return diagnostics
 
 
-def generate_roster(
-    db: Session, year: int, month: int, generated_by_employee_id: UUID
-) -> RosterVersion:
-    problem = _build_problem(db, year, month)
-    version_number = (
-        db.scalar(
-            select(func.max(RosterVersion.version_number)).where(
-                RosterVersion.year == year, RosterVersion.month == month
-            )
-        )
-        or 0
-    ) + 1
-
-    if problem.invalid_diagnostics:
-        version = RosterVersion(
-            year=year,
-            month=month,
-            version_number=version_number,
-            solver_status=RosterSolverStatus.MODEL_INVALID,
-            is_published=False,
-            objective_value=None,
-            solver_wall_time_seconds=0.0,
-            diagnostics=problem.invalid_diagnostics,
-            coverage_summary=[],
-            generated_by_employee_id=generated_by_employee_id,
-        )
-        db.add(version)
-        db.commit()
-        db.refresh(version)
-        return version
-
-    model, assignment_vars, _ = _make_model(problem)
+def _solve_candidate(
+    problem: SchedulingProblem,
+    model: cp_model.CpModel,
+    assignment_vars: dict[tuple[date, UUID, UUID], cp_model.IntVar],
+    *,
+    time_limit: float = SOLVER_TIME_LIMIT_SECONDS,
+    random_seed: int = 0,
+    stop_after_first_solution: bool = False,
+    include_infeasibility_diagnostics: bool = True,
+) -> SolverCandidate:
     validation_error = model.Validate()
     if validation_error:
-        diagnostics = [{"reason": f"CP-SAT rejected the model: {validation_error}"}]
-        solver_status = RosterSolverStatus.MODEL_INVALID
-        solver_time = 0.0
-        objective_value = None
-        assigned_by_requirement: dict[tuple[date, UUID], int] = {}
-        selected: list[tuple[CoverageRequirement, Employee]] = []
-    else:
-        solver = cp_model.CpSolver()
-        solver.parameters.max_time_in_seconds = SOLVER_TIME_LIMIT_SECONDS
-        solver.parameters.num_search_workers = 1
-        solver.parameters.random_seed = 0
-        status_code = solver.Solve(model)
-        solver_time = solver.WallTime()
-        status_mapping = {
-            cp_model.OPTIMAL: RosterSolverStatus.OPTIMAL,
-            cp_model.FEASIBLE: RosterSolverStatus.FEASIBLE,
-            cp_model.INFEASIBLE: RosterSolverStatus.INFEASIBLE,
-            cp_model.UNKNOWN: RosterSolverStatus.UNKNOWN,
-            cp_model.MODEL_INVALID: RosterSolverStatus.MODEL_INVALID,
-        }
-        solver_status = status_mapping[status_code]
-        objective_value = (
-            int(round(solver.ObjectiveValue()))
-            if status_code in (cp_model.OPTIMAL, cp_model.FEASIBLE)
-            else None
+        return SolverCandidate(
+            status=RosterSolverStatus.MODEL_INVALID,
+            wall_time=0.0,
+            objective_value=None,
+            selected=[],
+            assigned_by_requirement={},
+            diagnostics=[{"reason": f"CP-SAT rejected the model: {validation_error}"}],
         )
-        selected = []
-        assigned_by_requirement: dict[tuple[date, UUID], int] = defaultdict(int)
-        if status_code in (cp_model.OPTIMAL, cp_model.FEASIBLE):
-            requirement_by_key = {
-                requirement.key: requirement
-                for requirement in problem.requirements
-            }
-            for (work_date, rule_id, employee_id), variable in assignment_vars.items():
-                if solver.BooleanValue(variable):
-                    requirement = requirement_by_key[(work_date, rule_id)]
-                    selected.append((requirement, problem.employees[employee_id]))
-                    assigned_by_requirement[requirement.key] += 1
-            diagnostics = []
-        elif status_code == cp_model.INFEASIBLE:
-            diagnostics = _infeasibility_diagnostics(problem)
-        elif status_code == cp_model.MODEL_INVALID:
-            diagnostics = [{"reason": f"CP-SAT rejected the model: {model.Validate()}"}]
-        else:
-            diagnostics = [
-                {
-                    "reason": "The solver reached its time limit or stopped without finding a valid roster."
-                }
-            ]
 
+    solver = cp_model.CpSolver()
+    solver.parameters.max_time_in_seconds = time_limit
+    solver.parameters.num_search_workers = 1
+    solver.parameters.random_seed = random_seed
+    solver.parameters.stop_after_first_solution = stop_after_first_solution
+    status_code = solver.Solve(model)
+    status_mapping = {
+        cp_model.OPTIMAL: RosterSolverStatus.OPTIMAL,
+        cp_model.FEASIBLE: RosterSolverStatus.FEASIBLE,
+        cp_model.INFEASIBLE: RosterSolverStatus.INFEASIBLE,
+        cp_model.UNKNOWN: RosterSolverStatus.UNKNOWN,
+        cp_model.MODEL_INVALID: RosterSolverStatus.MODEL_INVALID,
+    }
+    status = status_mapping[status_code]
+    objective_value = (
+        int(round(solver.ObjectiveValue()))
+        if status_code in (cp_model.OPTIMAL, cp_model.FEASIBLE)
+        else None
+    )
+    selected: list[tuple[CoverageRequirement, Employee]] = []
+    assigned_by_requirement: dict[tuple[date, UUID], int] = defaultdict(int)
+    diagnostics: list[dict[str, Any]] = []
+    if status_code in (cp_model.OPTIMAL, cp_model.FEASIBLE):
+        requirement_by_key = {
+            requirement.key: requirement
+            for requirement in problem.requirements
+        }
+        for (work_date, rule_id, employee_id), variable in assignment_vars.items():
+            if solver.BooleanValue(variable):
+                requirement = requirement_by_key[(work_date, rule_id)]
+                selected.append((requirement, problem.employees[employee_id]))
+                assigned_by_requirement[requirement.key] += 1
+    elif status_code == cp_model.INFEASIBLE and include_infeasibility_diagnostics:
+        diagnostics = _infeasibility_diagnostics(problem)
+    elif status_code == cp_model.MODEL_INVALID:
+        diagnostics = [{"reason": f"CP-SAT rejected the model: {model.Validate()}"}]
+    elif status_code == cp_model.UNKNOWN:
+        diagnostics = [
+            {"reason": "The solver stopped without finding a valid roster."}
+        ]
+
+    return SolverCandidate(
+        status=status,
+        wall_time=solver.WallTime(),
+        objective_value=objective_value,
+        selected=selected,
+        assigned_by_requirement=assigned_by_requirement,
+        diagnostics=diagnostics,
+    )
+
+
+def _balance_score(values: list[int]) -> float:
+    if len(values) < 2 or max(values, default=0) == 0:
+        return 100.0
+    return round(100.0 * (1.0 - (max(values) - min(values)) / max(values)), 1)
+
+
+def _fairness_summary(
+    problem: SchedulingProblem,
+    selected: list[tuple[CoverageRequirement, Employee]],
+    assigned_by_requirement: dict[tuple[date, UUID], int],
+) -> tuple[float, dict[str, Any]]:
+    eligible_ids = {
+        employee.id
+        for requirement in problem.requirements
+        for employee in requirement.candidates
+    }
+    working_dates: dict[UUID, set[date]] = defaultdict(set)
+    workload_minutes: dict[UUID, int] = defaultdict(int)
+    weekend_dates: dict[UUID, set[date]] = defaultdict(set)
+    holiday_dates: dict[UUID, set[date]] = defaultdict(set)
+    shift_counts: dict[tuple[UUID, str], int] = defaultdict(int)
+    shift_eligible: dict[str, set[UUID]] = defaultdict(set)
+    week_eligible: dict[tuple[int, int], set[UUID]] = defaultdict(set)
+
+    for requirement in problem.requirements:
+        for employee in requirement.candidates:
+            shift_eligible[requirement.rule.shift_code].add(employee.id)
+            week_eligible[requirement.work_date.isocalendar()[:2]].add(employee.id)
+    for requirement, employee in selected:
+        working_dates[employee.id].add(requirement.work_date)
+        workload_minutes[employee.id] += requirement.duration_minutes
+        shift_counts[(employee.id, requirement.rule.shift_code)] += 1
+        if requirement.work_date.weekday() >= 5:
+            weekend_dates[employee.id].add(requirement.work_date)
+        if requirement.work_date in problem.holiday_dates:
+            holiday_dates[employee.id].add(requirement.work_date)
+
+    weekly_scores = []
+    weeks = {
+        work_date.isocalendar()[:2]
+        for work_date in problem.dates
+    }
+    for week_key in weeks:
+        ids = week_eligible.get(week_key, set())
+        if ids:
+            weekly_scores.append(
+                _balance_score([
+                    sum(
+                        work_date.isocalendar()[:2] == week_key
+                        for work_date in working_dates[employee_id]
+                    )
+                    for employee_id in ids
+                ])
+            )
+    weekly_off_fairness = (
+        round(sum(weekly_scores) / len(weekly_scores), 1)
+        if weekly_scores
+        else 100.0
+    )
+    working_days_balance = _balance_score([
+        len(working_dates[employee_id]) for employee_id in eligible_ids
+    ])
+    workload_balance = _balance_score([
+        workload_minutes[employee_id] for employee_id in eligible_ids
+    ])
+    weekend_eligible = {
+        employee.id
+        for requirement in problem.requirements
+        if requirement.work_date.weekday() >= 5
+        for employee in requirement.candidates
+    }
+    weekend_balance = _balance_score([
+        len(weekend_dates[employee_id]) for employee_id in weekend_eligible
+    ])
+    holiday_eligible = {
+        employee.id
+        for requirement in problem.requirements
+        if requirement.work_date in problem.holiday_dates
+        for employee in requirement.candidates
+    }
+    holiday_balance = _balance_score([
+        len(holiday_dates[employee_id]) for employee_id in holiday_eligible
+    ])
+    shift_scores = []
+    for shift_code, ids in shift_eligible.items():
+        shift_scores.append(
+            _balance_score([
+                shift_counts[(employee_id, shift_code)]
+                for employee_id in ids
+            ])
+        )
+    shift_balance = (
+        round(sum(shift_scores) / len(shift_scores), 1)
+        if shift_scores
+        else 100.0
+    )
+
+    preferred_workdays = {
+        (employee_id, work_date)
+        for employee_id, dates in working_dates.items()
+        for work_date in dates
+        if work_date.weekday() in problem.preferences.get(employee_id, {})
+    }
+    weighted_preference_conflicts = sum(
+        max(
+            1,
+            4 - problem.preferences[employee_id][work_date.weekday()],
+        )
+        for employee_id, work_date in preferred_workdays
+    )
+    scheduled_workdays = sum(len(dates) for dates in working_dates.values())
+    preference_adherence = (
+        round(
+            max(
+                0.0,
+                100.0
+                * (
+                    1.0
+                    - weighted_preference_conflicts
+                    / (3 * scheduled_workdays)
+                ),
+            ),
+            1,
+        )
+        if scheduled_workdays
+        else 100.0
+    )
+    coverage_met = sum(
+        assigned_by_requirement.get(requirement.key, 0) >= requirement.min_staff
+        for requirement in problem.requirements
+    )
+    coverage_total = len(problem.requirements)
+    coverage_score = (
+        round(100.0 * coverage_met / coverage_total, 1)
+        if coverage_total
+        else 100.0
+    )
+    score_breakdown = {
+        "weekly_off_fairness": weekly_off_fairness,
+        "working_days_balance": working_days_balance,
+        "workload_balance": workload_balance,
+        "weekend_balance": weekend_balance,
+        "holiday_balance": holiday_balance,
+        "shift_balance": shift_balance,
+        "preference_adherence": preference_adherence,
+        "coverage": coverage_score,
+    }
+    weights = {
+        "weekly_off_fairness": 20,
+        "working_days_balance": 15,
+        "workload_balance": 15,
+        "weekend_balance": 15,
+        "holiday_balance": 10,
+        "shift_balance": 10,
+        "preference_adherence": 15,
+    }
+    fairness_score = round(
+        sum(
+            score_breakdown[name] * weight / 100
+            for name, weight in weights.items()
+        ),
+        1,
+    )
+    explanation = (
+        f"Fairness score {fairness_score}/100. Coverage: {coverage_met}/{coverage_total}. "
+        f"Weekly-off fairness {weekly_off_fairness}, working days {working_days_balance}, "
+        f"workload {workload_balance}, weekends {weekend_balance}, holidays "
+        f"{holiday_balance}, shifts {shift_balance}, preference adherence "
+        f"{preference_adherence} (sub-scores are weighted 20/15/15/15/10/10/15%; "
+        "all sub-scores are out of 100; higher is better. Coverage is a hard validity gate.)"
+    )
+    summary = {
+        "score_breakdown": score_breakdown,
+        "score_weights": weights,
+        "coverage_requirements_met": coverage_met,
+        "coverage_requirement_count": coverage_total,
+        "preferred_off_days_worked": len(preferred_workdays),
+        "weighted_preference_conflicts": weighted_preference_conflicts,
+        "working_days_spread": (
+            max((len(working_dates[key]) for key in eligible_ids), default=0)
+            - min((len(working_dates[key]) for key in eligible_ids), default=0)
+        ),
+        "workload_spread_minutes": (
+            max((workload_minutes[key] for key in eligible_ids), default=0)
+            - min((workload_minutes[key] for key in eligible_ids), default=0)
+        ),
+        "explanation": explanation,
+    }
+    return fairness_score, summary
+
+
+def _persist_roster(
+    db: Session,
+    problem: SchedulingProblem,
+    year: int,
+    month: int,
+    generated_by_employee_id: UUID,
+    version_number: int,
+    candidate: SolverCandidate,
+    *,
+    generation_group_id: UUID | None = None,
+    fairness_score: float | None = None,
+    fairness_summary: dict[str, Any] | None = None,
+    publish: bool = True,
+) -> RosterVersion:
     coverage_summary = [
         requirement.coverage_record(
-            assigned=assigned_by_requirement.get(requirement.key, 0),
+            assigned=candidate.assigned_by_requirement.get(requirement.key, 0),
             shortage=max(
                 0,
                 requirement.min_staff
-                - assigned_by_requirement.get(requirement.key, 0),
+                - candidate.assigned_by_requirement.get(requirement.key, 0),
             ),
         )
         for requirement in problem.requirements
     ]
-    is_valid = solver_status in {
+    is_valid = candidate.status in {
         RosterSolverStatus.OPTIMAL,
         RosterSolverStatus.FEASIBLE,
     }
@@ -860,25 +1188,28 @@ def generate_roster(
         year=year,
         month=month,
         version_number=version_number,
-        solver_status=solver_status,
-        is_published=is_valid,
-        objective_value=objective_value,
-        solver_wall_time_seconds=solver_time,
-        diagnostics=diagnostics,
+        generation_group_id=generation_group_id,
+        fairness_score=fairness_score,
+        fairness_summary=fairness_summary,
+        solver_status=candidate.status,
+        is_published=is_valid and publish,
+        objective_value=candidate.objective_value,
+        solver_wall_time_seconds=candidate.wall_time,
+        diagnostics=candidate.diagnostics,
         coverage_summary=coverage_summary,
         generated_by_employee_id=generated_by_employee_id,
     )
     if is_valid:
-        previous_published = db.scalars(
-            select(RosterVersion).where(
-                RosterVersion.year == year,
-                RosterVersion.month == month,
-                RosterVersion.is_published.is_(True),
-            )
-        ).all()
-        for previous in previous_published:
-            previous.is_published = False
-        for requirement, employee in selected:
+        if publish:
+            for previous in db.scalars(
+                select(RosterVersion).where(
+                    RosterVersion.year == year,
+                    RosterVersion.month == month,
+                    RosterVersion.is_published.is_(True),
+                )
+            ).all():
+                previous.is_published = False
+        for requirement, employee in candidate.selected:
             db.add(
                 RosterEntry(
                     id=uuid4(),
@@ -895,6 +1226,187 @@ def generate_roster(
                 )
             )
     db.add(version)
+    return version
+
+
+def generate_roster(
+    db: Session,
+    year: int,
+    month: int,
+    generated_by_employee_id: UUID,
+    *,
+    publish: bool = True,
+) -> RosterVersion:
+    problem = _build_problem(db, year, month)
+    version_number = (
+        db.scalar(
+            select(func.max(RosterVersion.version_number)).where(
+                RosterVersion.year == year, RosterVersion.month == month
+            )
+        )
+        or 0
+    ) + 1
+
+    if problem.invalid_diagnostics:
+        candidate = SolverCandidate(
+            status=RosterSolverStatus.MODEL_INVALID,
+            wall_time=0.0,
+            objective_value=None,
+            selected=[],
+            assigned_by_requirement={},
+            diagnostics=problem.invalid_diagnostics,
+        )
+    else:
+        model, assignment_vars, _ = _make_model(problem)
+        candidate = _solve_candidate(problem, model, assignment_vars)
+
+    score, summary = (
+        _fairness_summary(
+            problem, candidate.selected, candidate.assigned_by_requirement
+        )
+        if candidate.status in {RosterSolverStatus.OPTIMAL, RosterSolverStatus.FEASIBLE}
+        else (None, None)
+    )
+    version = _persist_roster(
+        db,
+        problem,
+        year,
+        month,
+        generated_by_employee_id,
+        version_number,
+        candidate,
+        fairness_score=score,
+        fairness_summary=summary,
+        publish=publish,
+    )
     db.commit()
     db.refresh(version)
     return version
+
+
+def generate_roster_alternatives(
+    db: Session, year: int, month: int, generated_by_employee_id: UUID
+) -> list[RosterVersion]:
+    problem = _build_problem(db, year, month)
+    first_version_number = (
+        db.scalar(
+            select(func.max(RosterVersion.version_number)).where(
+                RosterVersion.year == year, RosterVersion.month == month
+            )
+        )
+        or 0
+    ) + 1
+    generation_group_id = uuid4()
+
+    if problem.invalid_diagnostics:
+        failure = SolverCandidate(
+            status=RosterSolverStatus.MODEL_INVALID,
+            wall_time=0.0,
+            objective_value=None,
+            selected=[],
+            assigned_by_requirement={},
+            diagnostics=problem.invalid_diagnostics,
+        )
+        version = _persist_roster(
+            db, problem, year, month, generated_by_employee_id,
+            first_version_number, failure, publish=False,
+        )
+        db.commit()
+        db.refresh(version)
+        return [version]
+
+    model, assignment_vars, _ = _make_model(problem)
+    candidates: list[
+        tuple[
+            SolverCandidate,
+            frozenset[tuple[date, UUID, UUID]],
+            float,
+            dict[str, Any],
+        ]
+    ] = []
+    for attempt in range(ALTERNATIVE_COUNT):
+        candidate = _solve_candidate(
+            problem,
+            model,
+            assignment_vars,
+            time_limit=ALTERNATIVE_TIME_LIMIT_SECONDS,
+            random_seed=attempt,
+            stop_after_first_solution=True,
+            include_infeasibility_diagnostics=not candidates,
+        )
+        if candidate.status not in {
+            RosterSolverStatus.OPTIMAL,
+            RosterSolverStatus.FEASIBLE,
+        }:
+            if not candidates:
+                version = _persist_roster(
+                    db, problem, year, month, generated_by_employee_id,
+                    first_version_number, candidate, publish=False,
+                )
+                db.commit()
+                db.refresh(version)
+                return [version]
+            break
+
+        if any(
+            candidate.assigned_by_requirement.get(requirement.key, 0)
+            < requirement.min_staff
+            for requirement in problem.requirements
+        ):
+            raise RuntimeError("CP-SAT returned an alternative with unmet coverage.")
+
+        signature = frozenset(
+            (requirement.work_date, requirement.rule.id, employee.id)
+            for requirement, employee in candidate.selected
+        )
+        score, summary = _fairness_summary(
+            problem, candidate.selected, candidate.assigned_by_requirement
+        )
+        candidates.append((candidate, signature, score, summary))
+        if not assignment_vars:
+            break
+        model.AddBoolOr([
+            variable.Not() if key in signature else variable
+            for key, variable in assignment_vars.items()
+        ])
+
+    if not candidates:
+        raise RuntimeError("Roster alternative generation returned no result.")
+
+    candidates.sort(
+        key=lambda item: (
+            -item[2],
+            item[0].objective_value if item[0].objective_value is not None else float("inf"),
+            tuple(sorted(
+                (work_date.isoformat(), str(rule_id), str(employee_id))
+                for work_date, rule_id, employee_id in item[1]
+            )),
+        )
+    )
+    best_signature = candidates[0][1]
+    versions = []
+    for index, (candidate, signature, score, summary) in enumerate(candidates):
+        difference_count = len(best_signature.symmetric_difference(signature))
+        summary["difference_count_from_best"] = difference_count
+        summary["explanation"] = (
+            f"{summary['explanation']} This roster differs from the top-scoring "
+            f"option by {difference_count} assignment(s)."
+        )
+        version = _persist_roster(
+            db,
+            problem,
+            year,
+            month,
+            generated_by_employee_id,
+            first_version_number + index,
+            candidate,
+            generation_group_id=generation_group_id,
+            fairness_score=score,
+            fairness_summary=summary,
+            publish=index == 0,
+        )
+        versions.append(version)
+    db.commit()
+    for version in versions:
+        db.refresh(version)
+    return versions

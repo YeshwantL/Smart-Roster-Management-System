@@ -29,6 +29,7 @@ from app.services.scheduling import (
     require_active_employee,
     require_leave_reviewer_access,
 )
+from app.services.roster_impacts import record_roster_change_impact
 
 router = APIRouter(prefix="/api", tags=["leaves"])
 MANAGER = require_roles(EmployeeRole.ADMIN, EmployeeRole.OPERATIONS_MANAGER)
@@ -174,6 +175,16 @@ def decide_leave(
         comp_off.used_on = leave.start_date
 
     mark_leave_reviewed(leave, reviewer, payload.approved, payload.comment)
+    if payload.approved:
+        record_roster_change_impact(
+            db,
+            change_type="APPROVED_LEAVE",
+            source_record_id=leave.id,
+            changed_by_employee_id=reviewer.id,
+            start_date=leave.start_date,
+            end_date=leave.end_date,
+            employee_id=leave.employee_id,
+        )
     db.commit()
     db.refresh(leave)
     return _leave_response(leave)

@@ -7,8 +7,12 @@ import {
   type Holiday,
   type LeaveRequest,
   type ProcessChoice,
+  type RosterChangeImpact,
   type RosterCoverage,
   type RosterDetail,
+  type RosterEditAudit,
+  type RosterEntry,
+  type RosterGenerationResponse,
   type RosterSummary,
 } from "./api";
 
@@ -17,6 +21,16 @@ const monthNames = [
   "July", "August", "September", "October", "November", "December",
 ];
 const weekdayNames = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const fairnessMetricLabels: Record<string, string> = {
+  weekly_off_fairness: "Weekly offs",
+  working_days_balance: "Working days",
+  workload_balance: "Workload",
+  weekend_balance: "Weekends",
+  holiday_balance: "Holidays",
+  shift_balance: "Shift distribution",
+  preference_adherence: "Preferences",
+  coverage: "Coverage",
+};
 
 function RosterGeneration({ token, user }: { token: string; user: CurrentUser }) {
   const today = new Date();
@@ -26,6 +40,9 @@ function RosterGeneration({ token, user }: { token: string; user: CurrentUser })
   const [selectedRosterId, setSelectedRosterId] = useState("");
   const [roster, setRoster] = useState<RosterDetail | null>(null);
   const [coverage, setCoverage] = useState<RosterCoverage | null>(null);
+  const [alternatives, setAlternatives] = useState<RosterSummary[]>([]);
+  const [changeImpacts, setChangeImpacts] = useState<RosterChangeImpact[]>([]);
+  const [history, setHistory] = useState<RosterEditAudit[]>([]);
   const [employees, setEmployees] = useState<EmployeeChoice[]>([]);
   const [processes, setProcesses] = useState<ProcessChoice[]>([]);
   const [holidays, setHolidays] = useState<Holiday[]>([]);
@@ -34,23 +51,39 @@ function RosterGeneration({ token, user }: { token: string; user: CurrentUser })
   const [weeklyOffs, setWeeklyOffs] = useState<EmployeeWeeklyOff[]>([]);
   const [approvedLeaves, setApprovedLeaves] = useState<LeaveRequest[]>([]);
   const [isGenerating, setIsGenerating] = useState(false);
+  const [selectingAlternativeId, setSelectingAlternativeId] = useState("");
+  const [isEditing, setIsEditing] = useState(false);
+  const [regeneratingImpactId, setRegeneratingImpactId] = useState("");
+  const [replacementByEntry, setReplacementByEntry] = useState<Record<string, string>>({});
+  const [assignmentEmployeeId, setAssignmentEmployeeId] = useState("");
+  const [assignmentRequirement, setAssignmentRequirement] = useState("");
+  const [comparison, setComparison] = useState<{
+    action: string;
+    before: RosterEntry | null;
+    after: RosterEntry | null;
+  } | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const isManager = user.role === "ADMIN" || user.role === "OPERATIONS_MANAGER";
 
   const loadReferenceData = useCallback(async () => {
     setError("");
     try {
-      const [versionRows, employeeRows, processRows, holidayRows] = await Promise.all([
+      const [versionRows, employeeRows, processRows, holidayRows, impactRows] = await Promise.all([
         apiRequest<RosterSummary[]>(token, "/api/rosters"),
         apiRequest<EmployeeChoice[]>(token, "/api/schedules/employees"),
         apiRequest<ProcessChoice[]>(token, "/api/scheduling/processes"),
         apiRequest<Holiday[]>(token, "/api/scheduling/holidays"),
+        apiRequest<RosterChangeImpact[]>(token, "/api/rosters/impacts"),
       ]);
       const fetchedVersions = versionRows ?? [];
       setVersions(fetchedVersions);
       setEmployees(employeeRows ?? []);
       setProcesses(processRows ?? []);
       setHolidays(holidayRows ?? []);
+      setChangeImpacts(impactRows ?? []);
+      setAssignmentEmployeeId((current) => current || employeeRows?.[0]?.id || "");
       setSelectedProcessId((current) => current || processRows?.[0]?.id || "");
       setSelectedEmployeeId((current) => (
         current === user.id
@@ -79,15 +112,18 @@ function RosterGeneration({ token, user }: { token: string; user: CurrentUser })
     if (!selectedRosterId) {
       setRoster(null);
       setCoverage(null);
+      setHistory([]);
       return;
     }
     try {
-      const [detail, coverageData] = await Promise.all([
+      const [detail, coverageData, historyRows] = await Promise.all([
         apiRequest<RosterDetail>(token, `/api/rosters/${selectedRosterId}`),
         apiRequest<RosterCoverage>(token, `/api/rosters/${selectedRosterId}/coverage`),
+        apiRequest<RosterEditAudit[]>(token, `/api/rosters/${selectedRosterId}/history`),
       ]);
       setRoster(detail ?? null);
       setCoverage(coverageData ?? null);
+      setHistory(historyRows ?? []);
     } catch (requestError) {
       setError(requestError instanceof Error ? requestError.message : "Unable to load this roster");
     }
@@ -125,21 +161,157 @@ function RosterGeneration({ token, user }: { token: string; user: CurrentUser })
   const generate = async () => {
     setIsGenerating(true);
     setError("");
+    setAlternatives([]);
     setSelectedRosterId("");
     setRoster(null);
     setCoverage(null);
     try {
-      const generated = await apiRequest<RosterSummary>(token, "/api/rosters/generate", {
+      const generated = await apiRequest<RosterGenerationResponse>(
+        token,
+        "/api/rosters/generate-alternatives",
+        {
         method: "POST",
         body: { month, year },
-      });
+        },
+      );
       if (!generated) throw new Error("The API did not return a roster generation result.");
+      setAlternatives(generated.alternatives);
       await loadReferenceData();
-      setSelectedRosterId(generated.id);
+      setSelectedRosterId(generated.selected_alternative_id ?? generated.id);
     } catch (requestError) {
       setError(requestError instanceof Error ? requestError.message : "Roster generation failed");
     } finally {
       setIsGenerating(false);
+    }
+  };
+
+  const selectAlternative = async (rosterId: string) => {
+    setSelectingAlternativeId(rosterId);
+    setError("");
+    try {
+      const selected = await apiRequest<RosterSummary>(
+        token,
+        `/api/rosters/${rosterId}/select`,
+        { method: "POST" },
+      );
+      if (!selected) throw new Error("The API did not return the selected roster.");
+      setAlternatives((current) =>
+        current.map((alternative) => ({
+          ...alternative,
+          is_published: alternative.id === rosterId,
+        })),
+      );
+      setSelectedRosterId(rosterId);
+      await loadReferenceData();
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : "Unable to select this roster");
+    } finally {
+      setSelectingAlternativeId("");
+    }
+  };
+
+  const submitEdit = async (
+    payload: {
+      action: "ASSIGN" | "REPLACE" | "REMOVE";
+      entry_id?: string;
+      employee_id?: string;
+      work_date?: string;
+      operating_rule_id?: string;
+    },
+    before: RosterEntry | null,
+    expectedEmployeeId?: string,
+    expectedRuleId?: string,
+    expectedDate?: string,
+  ) => {
+    if (!roster || !isManager) return;
+    setIsEditing(true);
+    setError("");
+    setNotice("");
+    try {
+      const updated = await apiRequest<RosterDetail>(
+        token,
+        `/api/rosters/${roster.id}/edits`,
+        { method: "POST", body: payload },
+      );
+      if (!updated) throw new Error("The API did not return the edited roster.");
+      const after = expectedRuleId && expectedDate
+        ? updated.entries.find((entry) => (
+          entry.operating_rule_id === expectedRuleId
+          && entry.work_date === expectedDate
+          && (!expectedEmployeeId || entry.employee_id === expectedEmployeeId)
+        )) ?? null
+        : null;
+      setComparison({ action: payload.action, before, after });
+      setRoster(updated);
+      setSelectedRosterId(updated.id);
+      const updatedCoverage = await apiRequest<RosterCoverage>(
+        token,
+        `/api/rosters/${updated.id}/coverage`,
+      );
+      setCoverage(updatedCoverage ?? null);
+      await loadReferenceData();
+      setSelectedRosterId(updated.id);
+      setNotice(`Saved version ${updated.version_number} as a draft for manager review.`);
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : "Unable to apply roster edit");
+    } finally {
+      setIsEditing(false);
+    }
+  };
+
+  const publishDraft = async () => {
+    if (!roster || !isManager) return;
+    setSelectingAlternativeId(roster.id);
+    setError("");
+    setNotice("");
+    try {
+      const published = await apiRequest<RosterSummary>(
+        token,
+        `/api/rosters/${roster.id}/select`,
+        { method: "POST" },
+      );
+      if (!published) throw new Error("The API did not return the published version.");
+      setRoster((current) => current ? { ...current, ...published } : current);
+      await loadReferenceData();
+      const historyRows = await apiRequest<RosterEditAudit[]>(
+        token,
+        `/api/rosters/${published.id}/history`,
+      );
+      setHistory(historyRows ?? []);
+      setSelectedRosterId(published.id);
+      setNotice(`Version ${published.version_number} was reviewed and published.`);
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : "Unable to publish roster");
+    } finally {
+      setSelectingAlternativeId("");
+    }
+  };
+
+  const regenerateImpact = async (impact: RosterChangeImpact) => {
+    setRegeneratingImpactId(impact.id);
+    setError("");
+    setNotice("");
+    try {
+      const generated = await apiRequest<RosterSummary>(
+        token,
+        `/api/rosters/${impact.roster_version_id}/regenerate`,
+        { method: "POST", body: { impact_id: impact.id } },
+      );
+      if (!generated) throw new Error("The API did not return a regeneration result.");
+      setComparison(null);
+      setMonth(generated.month);
+      setYear(generated.year);
+      await loadReferenceData();
+      setSelectedRosterId(generated.id);
+      setNotice(
+        generated.solver_status === "OPTIMAL" || generated.solver_status === "FEASIBLE"
+          ? `Version ${generated.version_number} is ready for review; the published roster was not changed.`
+          : `Regeneration returned ${generated.solver_status}. The published roster remains unchanged.`,
+      );
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : "Unable to regenerate roster");
+    } finally {
+      setRegeneratingImpactId("");
     }
   };
 
@@ -157,6 +329,18 @@ function RosterGeneration({ token, user }: { token: string; user: CurrentUser })
   const selectedVersionChoices = versions.filter(
     (version) => version.month === month && version.year === year,
   );
+  const currentAlternativeGroup = roster?.generation_group_id;
+  const storedAlternatives = currentAlternativeGroup
+    ? versions.filter(
+      (version) => version.generation_group_id === currentAlternativeGroup
+        && version.solver_status !== "INFEASIBLE"
+        && version.solver_status !== "UNKNOWN"
+        && version.solver_status !== "MODEL_INVALID",
+    )
+    : [];
+  const comparisonAlternatives = alternatives[0]?.generation_group_id === currentAlternativeGroup
+    ? alternatives
+    : storedAlternatives;
   const holidayByDate = new Map(holidays.map((holiday) => [holiday.date, holiday]));
   const entriesByDate = new Map<string, RosterDetail["entries"]>();
   for (const entry of roster?.entries ?? []) {
@@ -172,6 +356,10 @@ function RosterGeneration({ token, user }: { token: string; user: CurrentUser })
     dateRequirements.push(requirement);
     requirementsByDate.set(requirement.date, dateRequirements);
   }
+  const assignmentOptions = coverage?.requirements ?? [];
+  const describeEntry = (entry: RosterEntry | null) => entry
+    ? `${entry.work_date} · ${entry.employee_name} · ${entry.brand_name} / ${entry.process_name} · ${entry.shift_code}`
+    : "No assignment";
 
   return (
     <section className="roster-generation-page">
@@ -200,11 +388,16 @@ function RosterGeneration({ token, user }: { token: string; user: CurrentUser })
           </select>
         </label>
         <label>Roster version
-          <select value={selectedRosterId} onChange={(event) => setSelectedRosterId(event.target.value)}>
-            <option value="">No published version</option>
+          <select value={selectedRosterId} onChange={(event) => {
+            setComparison(null);
+            setAssignmentRequirement("");
+            setReplacementByEntry({});
+            setSelectedRosterId(event.target.value);
+          }}>
+            <option value="">No roster version</option>
             {selectedVersionChoices.map((version) => (
               <option value={version.id} key={version.id}>
-                v{version.version_number} · {version.solver_status} · {version.is_published ? "Published" : "Not published"}
+                v{version.version_number} · {version.solver_status} · {version.is_published ? "Published" : version.requires_review ? "Review required" : "Not published"}
               </option>
             ))}
           </select>
@@ -228,6 +421,42 @@ function RosterGeneration({ token, user }: { token: string; user: CurrentUser })
       </div>
 
       {error && <div className="management-message error-message" role="alert">{error}</div>}
+      {notice && <div className="management-message success-message" role="status">{notice}</div>}
+      {isManager && changeImpacts.length > 0 && (
+        <section className="management-card roster-impact-panel">
+          <div className="management-toolbar">
+            <div>
+              <h2>Changes affecting published rosters</h2>
+              <p>These schedules are unchanged. Generate a draft to revalidate them against current rules.</p>
+            </div>
+            <span className="status-pill pending">{changeImpacts.length} action required</span>
+          </div>
+          {changeImpacts.map((impact) => (
+            <article className="roster-impact-item" key={impact.id}>
+              <div>
+                <strong>{impact.change_type.replaceAll("_", " ")} · {impact.start_date}–{impact.end_date} · {impact.status}</strong>
+                <p>
+                  {impact.affected_entries.map((entry) => [
+                    entry.work_date,
+                    entry.employee_name,
+                    entry.brand_name,
+                    entry.process_name,
+                    entry.shift_code,
+                  ].filter(Boolean).join(" · ")).join(" / ")}
+                </p>
+              </div>
+              <button
+                className="primary-button"
+                type="button"
+                disabled={Boolean(regeneratingImpactId)}
+                onClick={() => void regenerateImpact(impact)}
+              >
+                {regeneratingImpactId === impact.id ? "Regenerating…" : "Generate review draft"}
+              </button>
+            </article>
+          ))}
+        </section>
+      )}
       {isLoading ? (
         <div className="management-empty">Loading roster data…</div>
       ) : (
@@ -241,10 +470,22 @@ function RosterGeneration({ token, user }: { token: string; user: CurrentUser })
                   <p>
                     {roster.is_published
                       ? `Version ${roster.version_number} is published.`
-                      : "No roster was published. Review the coverage conflicts below."}
+                      : roster.requires_review
+                        ? `Version ${roster.version_number} is a draft awaiting manager review.`
+                        : "No roster was published. Review the coverage conflicts below."}
                     {" "}Solved in {roster.solver_wall_time_seconds.toFixed(2)} seconds.
                   </p>
                 </div>
+                {isManager && roster.requires_review && (
+                  <button
+                    className="primary-button review-roster-button"
+                    type="button"
+                    disabled={Boolean(selectingAlternativeId)}
+                    onClick={() => void publishDraft()}
+                  >
+                    {selectingAlternativeId === roster.id ? "Publishing…" : "Review & publish draft"}
+                  </button>
+                )}
                 <span className={`status-pill ${roster.is_published ? "approved" : "rejected"}`}>
                   {roster.is_published ? "Published" : "Not published"}
                 </span>
@@ -254,6 +495,66 @@ function RosterGeneration({ token, user }: { token: string; user: CurrentUser })
                 <article className="metric-card"><span>Required staff slots</span><strong>{coverage.total_required_staff}</strong></article>
                 <article className="metric-card"><span>Scheduled work entries</span><strong>{roster.entry_count}</strong></article>
                 <article className="metric-card"><span>Coverage gaps</span><strong>{coverage.requirements.filter((item) => !item.covered).length}</strong></article>
+              </div>
+            </section>
+          )}
+
+          {comparisonAlternatives.length > 0 && (
+            <section className="management-card roster-alternatives">
+              <div className="management-toolbar">
+                <div>
+                  <h2>Alternative roster comparison</h2>
+                  <p>Only solver-validated schedules are listed. Select one to publish it.</p>
+                </div>
+                <span className="status-pill approved">
+                  {comparisonAlternatives.length} valid option(s)
+                </span>
+              </div>
+              {comparisonAlternatives.length < 3 && (
+                <p className="alternative-note">
+                  The solver found {comparisonAlternatives.length} distinct valid option(s); no invalid roster is included.
+                </p>
+              )}
+              <div className="alternative-grid">
+                {comparisonAlternatives.map((alternative, index) => {
+                  const breakdown = alternative.fairness_summary?.score_breakdown ?? {};
+                  const weights = alternative.fairness_summary?.score_weights ?? {};
+                  return (
+                    <article className={`alternative-card${alternative.is_published ? " selected" : ""}`} key={alternative.id}>
+                      <div className="alternative-card-heading">
+                        <div>
+                          <span className="eyebrow">OPTION {index + 1} · VERSION {alternative.version_number}</span>
+                          <h3>{alternative.fairness_score?.toFixed(1) ?? "—"}<small>/100</small></h3>
+                        </div>
+                        <span className={`status-pill ${alternative.is_published ? "approved" : "neutral"}`}>
+                          {alternative.is_published ? "Selected" : alternative.solver_status}
+                        </span>
+                      </div>
+                      <p className="alternative-explanation">
+                        {alternative.fairness_summary?.explanation ?? "No fairness explanation is available."}
+                      </p>
+                      <div className="alternative-score-grid">
+                        {Object.entries(fairnessMetricLabels).map(([key, label]) => (
+                          <div key={key}>
+                            <span>{label} {key === "coverage" ? "(hard gate)" : `(${weights[key] ?? 0}%)`}</span>
+                            <strong>{typeof breakdown[key] === "number" ? `${breakdown[key].toFixed(1)}` : "—"}</strong>
+                          </div>
+                        ))}
+                      </div>
+                      <p className="alternative-difference">
+                        {Number(alternative.fairness_summary?.difference_count_from_best ?? 0)} assignment changes vs. top-scoring option
+                      </p>
+                      <button
+                        className={alternative.is_published ? "secondary-button" : "primary-button"}
+                        type="button"
+                        disabled={alternative.is_published || Boolean(selectingAlternativeId)}
+                        onClick={() => void selectAlternative(alternative.id)}
+                      >
+                        {selectingAlternativeId === alternative.id ? "Selecting…" : alternative.is_published ? "Currently selected" : "Select this roster"}
+                      </button>
+                    </article>
+                  );
+                })}
               </div>
             </section>
           )}
@@ -280,13 +581,142 @@ function RosterGeneration({ token, user }: { token: string; user: CurrentUser })
             </section>
           )}
 
-          {roster?.is_published && (
+          {roster
+            && isManager
+            && (roster.solver_status === "OPTIMAL" || roster.solver_status === "FEASIBLE")
+            && (
+            <section className="management-card roster-edit-panel">
+              <div className="management-toolbar">
+                <div>
+                  <h2>Manual roster edits</h2>
+                  <p>Every change creates a separate draft version and is rejected if it breaks a hard constraint.</p>
+                </div>
+              </div>
+              <div className="roster-assignment-form">
+                <label>
+                  Employee
+                  <select value={assignmentEmployeeId} onChange={(event) => setAssignmentEmployeeId(event.target.value)}>
+                    {employees.map((employee) => <option value={employee.id} key={employee.id}>{employee.full_name}</option>)}
+                  </select>
+                </label>
+                <label>
+                  Date and shift
+                  <select value={assignmentRequirement} onChange={(event) => setAssignmentRequirement(event.target.value)}>
+                    <option value="">Select a coverage requirement</option>
+                    {assignmentOptions.map((item) => {
+                      const key = `${item.date}|${item.operating_rule_id}`;
+                      return (
+                        <option value={key} key={key}>
+                          {item.date} · {item.brand_name} / {item.process_name} · {item.shift_code}
+                        </option>
+                      );
+                    })}
+                  </select>
+                </label>
+                <button
+                  className="primary-button"
+                  type="button"
+                  disabled={!assignmentEmployeeId || !assignmentRequirement || isEditing}
+                  onClick={() => {
+                    const [workDate, ruleId] = assignmentRequirement.split("|");
+                    if (!workDate || !ruleId) return;
+                    void submitEdit(
+                      {
+                        action: "ASSIGN",
+                        employee_id: assignmentEmployeeId,
+                        work_date: workDate,
+                        operating_rule_id: ruleId,
+                      },
+                      null,
+                      assignmentEmployeeId,
+                      ruleId,
+                      workDate,
+                    );
+                  }}
+                >
+                  {isEditing ? "Saving…" : "Assign employee"}
+                </button>
+              </div>
+              <div className="roster-edit-table-wrap">
+                <table className="roster-edit-table">
+                  <thead>
+                    <tr><th>Date / shift</th><th>Current employee</th><th>Brand / process</th><th>Replace with</th><th>Actions</th></tr>
+                  </thead>
+                  <tbody>
+                    {roster.entries.map((entry) => (
+                      <tr key={entry.id}>
+                        <td>{entry.work_date} · {entry.shift_code} · {entry.start_time.slice(0, 5)}</td>
+                        <td>{entry.employee_name}</td>
+                        <td>{entry.brand_name} / {entry.process_name}</td>
+                        <td>
+                          <select
+                            aria-label={`Replacement employee for ${entry.employee_name} on ${entry.work_date}`}
+                            value={replacementByEntry[entry.id] ?? ""}
+                            onChange={(event) => setReplacementByEntry((current) => ({
+                              ...current,
+                              [entry.id]: event.target.value,
+                            }))}
+                          >
+                            <option value="">Choose employee</option>
+                            {employees.map((employee) => <option value={employee.id} key={employee.id}>{employee.full_name}</option>)}
+                          </select>
+                        </td>
+                        <td className="roster-edit-actions">
+                          <button
+                            className="secondary-button"
+                            type="button"
+                            disabled={!replacementByEntry[entry.id] || isEditing}
+                            onClick={() => void submitEdit(
+                              {
+                                action: "REPLACE",
+                                entry_id: entry.id,
+                                employee_id: replacementByEntry[entry.id],
+                              },
+                              entry,
+                              replacementByEntry[entry.id],
+                              entry.operating_rule_id,
+                              entry.work_date,
+                            )}
+                          >
+                            Replace
+                          </button>
+                          <button
+                            className="text-button"
+                            type="button"
+                            disabled={isEditing}
+                            onClick={() => void submitEdit(
+                              { action: "REMOVE", entry_id: entry.id },
+                              entry,
+                            )}
+                          >
+                            Remove
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              {comparison && (
+                <div className="roster-before-after">
+                  <strong>Before / after · {comparison.action}</strong>
+                  <span>Before: {describeEntry(comparison.before)}</span>
+                  <span>After: {describeEntry(comparison.after)}</span>
+                </div>
+              )}
+            </section>
+          )}
+
+          {roster && (
             <>
               <section className="management-card">
                 <div className="management-toolbar">
                   <div>
                     <h2>{selectedEmployee?.full_name ?? "Employee"} · {monthNames[month - 1]} {year}</h2>
-                    <p>Daily status and assigned shifts for this roster version.</p>
+                    <p>
+                      Version {roster.version_number}
+                      {roster.is_published ? " · Published" : roster.requires_review ? " · Draft awaiting review" : " · Historical version"}
+                    </p>
                   </div>
                   <div className="roster-legend">
                     <span><i className="roster-dot working" /> Working</span>
@@ -362,6 +792,39 @@ function RosterGeneration({ token, user }: { token: string; user: CurrentUser })
                     </article>
                   ))}
               </section>
+              {history.length > 0 && (
+                <section className="management-card roster-history-panel">
+                  <div className="management-toolbar">
+                    <div>
+                      <h2>Version history & audit</h2>
+                      <p>Prior roster versions remain unchanged; edits and publication reviews are recorded here.</p>
+                    </div>
+                  </div>
+                  {history.map((item) => {
+                    const changes = item.changes as {
+                      before?: Record<string, unknown> | null;
+                      after?: Record<string, unknown> | null;
+                      [key: string]: unknown;
+                    };
+                    const before = changes.before;
+                    const after = changes.after;
+                    const changeSummary = before || after
+                      ? `${String(before?.employee_name ?? "No assignment")} → ${String(after?.employee_name ?? "No assignment")}`
+                      : JSON.stringify(changes);
+                    const note = String(changes.note ?? "");
+                    return (
+                      <article className="management-list-row" key={item.id}>
+                        <div>
+                          <strong>{item.action.replaceAll("_", " ")} · Version {versions.find((version) => version.id === item.roster_version_id)?.version_number ?? "—"}</strong>
+                          <span>{item.changed_by_name ?? "Former manager"} · {new Date(item.created_at).toLocaleString()}</span>
+                          <span>{changeSummary}</span>
+                          {note && <span>{note}</span>}
+                        </div>
+                      </article>
+                    );
+                  })}
+                </section>
+              )}
             </>
           )}
           {!roster && !isLoading && <div className="management-empty">Select a month and year, then generate a roster to see the solver result.</div>}

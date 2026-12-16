@@ -1,6 +1,6 @@
 from collections.abc import Generator
 from datetime import date, time
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
@@ -14,6 +14,8 @@ from app.models import (
     Base,
     Employee,
     EmployeeAssignment,
+    EmployeeAvailability,
+    EmployeeScheduleException,
     EmployeeWeeklyOff,
     Holiday,
     HolidayPolicy,
@@ -22,8 +24,14 @@ from app.models import (
     OperatingCalendar,
     OperatingRule,
     Process,
+    RosterConflictType,
+    RosterEntry,
+    RosterSolverStatus,
+    RosterVersion,
+    WeeklyOffPreference,
 )
 from app.services.seed import seed_data
+from app.services.roster_generation import _balance_score
 
 MONTH = 1
 YEAR = 2028
@@ -135,6 +143,44 @@ def _generate(client: TestClient, headers: dict[str, str]) -> dict:
     return response.json()
 
 
+def _create_manual_roster(
+    session_factory: sessionmaker[Session],
+    entry_specs: list[tuple[UUID, UUID, date]],
+) -> UUID:
+    with session_factory.begin() as db:
+        roster = RosterVersion(
+            year=YEAR,
+            month=MONTH,
+            version_number=100,
+            solver_status=RosterSolverStatus.FEASIBLE,
+            is_published=True,
+        )
+        db.add(roster)
+        db.flush()
+        for employee_id, process_id, work_date in entry_specs:
+            process = db.get(Process, process_id)
+            rule = db.query(OperatingRule).filter_by(
+                process_id=process_id,
+                day_of_week=work_date.weekday(),
+            ).order_by(OperatingRule.start_time).first()
+            assert process is not None and rule is not None
+            db.add(
+                RosterEntry(
+                    roster_version_id=roster.id,
+                    employee_id=employee_id,
+                    work_date=work_date,
+                    brand_id=process.brand_id,
+                    process_id=process.id,
+                    operating_rule_id=rule.id,
+                    shift_code=rule.shift_code,
+                    start_time=rule.start_time,
+                    end_time=rule.end_time,
+                )
+            )
+        roster_id = roster.id
+    return roster_id
+
+
 def test_single_resource_approved_leave_fails_without_publishing(roster_system) -> None:
     client, session_factory = roster_system
     headers = _admin_headers(client)
@@ -157,6 +203,11 @@ def test_single_resource_approved_leave_fails_without_publishing(roster_system) 
     assert result["is_published"] is False
     assert result["entry_count"] == 0
     assert any(item["date"] == "2028-01-03" for item in result["diagnostics"])
+    selection = client.post(
+        f"/api/rosters/{result['id']}/select",
+        headers=headers,
+    )
+    assert selection.status_code == 409
 
 
 def test_one_of_three_assigned_employees_on_leave_keeps_minimum_coverage(roster_system) -> None:
@@ -395,6 +446,145 @@ def test_workload_objective_balances_coverage_across_pods(roster_system) -> None
     assert sorted(workload_by_pod.values()) == [2, 3]
 
 
+def test_fairness_balance_calculation() -> None:
+    assert _balance_score([2, 2, 2]) == 100.0
+    assert _balance_score([1, 2]) == 50.0
+    assert _balance_score([0, 2]) == 0.0
+
+
+def test_preferred_weekday_is_softly_avoided_when_staffing_allows(roster_system) -> None:
+    client, session_factory = roster_system
+    headers = _admin_headers(client)
+    preferred_employee = _employee(session_factory, "employee01@datastraw.test")
+    other_employee = _employee(session_factory, "employee02@datastraw.test")
+    _, process = _add_process(
+        session_factory, "PREFERENCE-SOFT", [preferred_employee, other_employee]
+    )
+    with session_factory.begin() as db:
+        preference = db.query(WeeklyOffPreference).filter_by(
+            employee_id=preferred_employee.id,
+            day_of_week=6,
+        ).one()
+        preference.day_of_week = 0
+        rule = db.query(OperatingRule).filter_by(process_id=process.id).one()
+        rule.effective_to = date(YEAR, 1, 3)
+
+    result = _generate(client, headers)
+    detail = client.get(f"/api/rosters/{result['id']}", headers=headers).json()
+
+    assert result["solver_status"] in {"OPTIMAL", "FEASIBLE"}
+    assert len(detail["entries"]) == 1
+    assert detail["entries"][0]["employee_id"] == str(other_employee.id)
+
+
+def test_alternatives_are_distinct_valid_and_manager_selectable(roster_system) -> None:
+    client, session_factory = roster_system
+    headers = _admin_headers(client)
+    employees = [
+        _employee(session_factory, f"employee{index:02d}@datastraw.test")
+        for index in (1, 2, 3)
+    ]
+    _add_process(session_factory, "ROSTER-ALTERNATIVES", employees, minimum=1)
+    with session_factory.begin() as db:
+        db.add(
+            Leave(
+                employee_id=employees[0].id,
+                start_date=date(YEAR, 1, 3),
+                end_date=date(YEAR, 1, 3),
+                status=LeaveStatus.APPROVED,
+                reason="Approved test leave",
+            )
+        )
+
+    response = client.post(
+        "/api/rosters/generate-alternatives",
+        headers=headers,
+        json={"month": MONTH, "year": YEAR},
+    )
+    assert response.status_code == 200
+    result = response.json()
+    alternatives = result["alternatives"]
+
+    assert len(alternatives) >= 3
+    assert result["selected_alternative_id"] == result["id"]
+    signatures = []
+    for alternative in alternatives:
+        assert alternative["solver_status"] in {"OPTIMAL", "FEASIBLE"}
+        assert alternative["fairness_score"] is not None
+        assert alternative["fairness_summary"]["explanation"]
+        assert sum(alternative["fairness_summary"]["score_weights"].values()) == 100
+        detail_response = client.get(
+            f"/api/rosters/{alternative['id']}", headers=headers
+        )
+        coverage_response = client.get(
+            f"/api/rosters/{alternative['id']}/coverage", headers=headers
+        )
+        assert detail_response.status_code == coverage_response.status_code == 200
+        detail = detail_response.json()
+        coverage = coverage_response.json()
+        assert coverage["met_requirements"] == coverage["total_requirements"]
+        assert not any(
+            entry["employee_id"] == str(employees[0].id)
+            and entry["work_date"] == "2028-01-03"
+            for entry in detail["entries"]
+        )
+        signatures.append(
+            frozenset(
+                (entry["work_date"], entry["process_id"], entry["employee_id"])
+                for entry in detail["entries"]
+            )
+        )
+
+    assert len(set(signatures)) == len(signatures)
+    assert all(
+        len(signatures[0].symmetric_difference(signature)) > 0
+        for signature in signatures[1:]
+    )
+    assert [
+        alternative["fairness_summary"]["difference_count_from_best"]
+        for alternative in alternatives
+    ] == [
+        len(signatures[0].symmetric_difference(signature))
+        for signature in signatures
+    ]
+
+    selected_id = next(
+        alternative["id"]
+        for alternative in alternatives
+        if alternative["id"] != result["selected_alternative_id"]
+    )
+    selection = client.post(
+        f"/api/rosters/{selected_id}/select",
+        headers=headers,
+    )
+    assert selection.status_code == 200
+    assert selection.json()["is_published"] is True, selection.json()
+    listing = client.get("/api/rosters", headers=headers).json()
+    published = [
+        version for version in listing
+        if version["month"] == MONTH
+        and version["year"] == YEAR
+        and version["generation_group_id"] == result["generation_group_id"]
+        and version["is_published"]
+    ]
+    assert len(published) == 1
+    employee_login = client.post(
+        "/api/auth/login",
+        json={
+            "email": "employee01@datastraw.test",
+            "password": "DemoEmployee!234",
+        },
+    )
+    employee_headers = {
+        "Authorization": f"Bearer {employee_login.json()['access_token']}"
+    }
+    forbidden = client.post(
+        f"/api/rosters/{alternatives[0]['id']}/select",
+        headers=employee_headers,
+    )
+    assert forbidden.status_code == 403
+
+
 def test_employee_role_cannot_generate_or_read_rosters(roster_system) -> None:
     client, _ = roster_system
     response = client.post(
@@ -417,10 +607,10 @@ def test_employee_role_cannot_generate_or_read_rosters(roster_system) -> None:
     assert listing.status_code == 403
 
 
-def test_complete_development_seed_produces_a_published_month(client) -> None:
+def test_complete_development_seed_produces_three_valid_alternatives(client) -> None:
     headers = _admin_headers(client)
     response = client.post(
-        "/api/rosters/generate",
+        "/api/rosters/generate-alternatives",
         headers=headers,
         json={"month": 1, "year": 2027},
     )
@@ -431,3 +621,903 @@ def test_complete_development_seed_produces_a_published_month(client) -> None:
     assert result["is_published"] is True
     assert result["entry_count"] > 0
     assert result["diagnostics"] == []
+    alternatives = result["alternatives"]
+    assert len(alternatives) >= 3
+    assert len({alternative["id"] for alternative in alternatives}) == len(alternatives)
+    assert all(
+        alternative["solver_status"] in {"OPTIMAL", "FEASIBLE"}
+        and alternative["fairness_summary"]["score_breakdown"]["coverage"] == 100
+        for alternative in alternatives
+    )
+    conflicts = client.post(
+        f"/api/rosters/{result['id']}/conflicts/scan",
+        headers=headers,
+    )
+    assert conflicts.status_code == 200
+    assert not any(
+        item["is_hard_constraint"] for item in conflicts.json()
+    ), conflicts.json()
+
+
+def test_conflict_scan_classifies_schedule_and_assignment_violations(roster_system) -> None:
+    client, session_factory = roster_system
+    headers = _admin_headers(client)
+    employees = [
+        _employee(session_factory, f"employee{index:02d}@datastraw.test")
+        for index in range(1, 8)
+    ]
+    processes = [
+        _add_process(session_factory, f"SCAN-{index}", [employee])[1]
+        for index, employee in enumerate(employees, start=1)
+    ]
+    work_date = date(YEAR, 1, 3)
+    with session_factory.begin() as db:
+        db.add(
+            Leave(
+                employee_id=employees[0].id,
+                start_date=work_date,
+                end_date=work_date,
+                status=LeaveStatus.APPROVED,
+                reason="Fictional test leave",
+            )
+        )
+        db.add(
+            EmployeeScheduleException(
+                employee_id=employees[1].id,
+                process_id=processes[1].id,
+                exception_date=work_date,
+                is_available=False,
+                reason="Fictional unavailable date",
+            )
+        )
+        db.add(
+            EmployeeWeeklyOff(
+                employee_id=employees[2].id,
+                day_of_week=work_date.weekday(),
+                effective_from=date(YEAR, 1, 1),
+                is_active=True,
+            )
+        )
+        db.add(
+            Holiday(
+                date=work_date,
+                name="Fictional closure",
+                description="Conflict scan test",
+            )
+        )
+        db.add(
+            OperatingCalendar(
+                process_id=processes[3].id,
+                effective_from=date(YEAR, 1, 1),
+                public_holiday_policy=HolidayPolicy.CLOSED,
+                is_active=True,
+            )
+        )
+        expired_assignment = db.query(EmployeeAssignment).filter_by(
+            employee_id=employees[4].id,
+            process_id=processes[4].id,
+        ).one()
+        expired_assignment.effective_to = date(YEAR, 1, 2)
+        db.get(Employee, employees[5].id).is_active = False
+        db.query(WeeklyOffPreference).filter_by(
+            employee_id=employees[6].id
+        ).delete()
+        db.add(
+            WeeklyOffPreference(
+                employee_id=employees[6].id,
+                day_of_week=work_date.weekday(),
+                preference_rank=1,
+            )
+        )
+    roster_id = _create_manual_roster(
+        session_factory,
+        [
+            (employee.id, process.id, work_date)
+            for employee, process in zip(employees, processes)
+        ],
+    )
+
+    response = client.post(
+        f"/api/rosters/{roster_id}/conflicts/scan",
+        headers=headers,
+    )
+    assert response.status_code == 200
+    conflicts = response.json()
+    conflict_types = {item["conflict_type"] for item in conflicts}
+
+    assert {
+        "APPROVED_LEAVE",
+        "UNAVAILABLE",
+        "WEEKLY_OFF",
+        "HOLIDAY_VIOLATION",
+        "EXPIRED_ASSIGNMENT",
+        "INVALID_ASSIGNMENT",
+        "PREFERENCE_VIOLATION",
+        "UNCOVERED_SHIFT",
+    }.issubset(conflict_types)
+    preference = next(
+        item for item in conflicts if item["conflict_type"] == "PREFERENCE_VIOLATION"
+    )
+    assert preference["is_hard_constraint"] is False
+    assert all(
+        item["is_hard_constraint"]
+        for item in conflicts
+        if item["conflict_type"] != "PREFERENCE_VIOLATION"
+    )
+
+
+def test_backup_recommendations_exclude_hard_conflicts_and_manager_can_apply(roster_system) -> None:
+    client, session_factory = roster_system
+    headers = _admin_headers(client)
+    primary = _employee(session_factory, "employee01@datastraw.test")
+    backup = _employee(session_factory, "employee02@datastraw.test")
+    unavailable = _employee(session_factory, "employee03@datastraw.test")
+    _, process = _add_process(
+        session_factory, "BACKUP-SAFETY", [primary, backup, unavailable]
+    )
+    work_date = date(YEAR, 1, 3)
+    with session_factory.begin() as db:
+        db.add_all(
+            [
+                Leave(
+                    employee_id=primary.id,
+                    start_date=work_date,
+                    end_date=work_date,
+                    status=LeaveStatus.APPROVED,
+                    reason="Fictional approved leave",
+                ),
+                Leave(
+                    employee_id=unavailable.id,
+                    start_date=work_date,
+                    end_date=work_date,
+                    status=LeaveStatus.APPROVED,
+                    reason="Fictional unavailable backup",
+                ),
+            ]
+        )
+    roster_id = _create_manual_roster(
+        session_factory,
+        [
+            (primary.id, process.id, date(YEAR, 1, day))
+            for day in (3, 10, 17, 24, 31)
+        ],
+    )
+    scan = client.post(
+        f"/api/rosters/{roster_id}/conflicts/scan",
+        headers=headers,
+    )
+    leave_conflict = next(
+        item for item in scan.json() if item["conflict_type"] == "APPROVED_LEAVE"
+    )
+    candidates = {
+        item["employee_id"] for item in leave_conflict["backup_recommendations"]
+    }
+
+    assert str(backup.id) in candidates
+    assert str(unavailable.id) not in candidates
+
+    employee_login = client.post(
+        "/api/auth/login",
+        json={"email": "employee08@datastraw.test", "password": "DemoEmployee!234"},
+    )
+    employee_headers = {
+        "Authorization": f"Bearer {employee_login.json()['access_token']}"
+    }
+    unauthorized = client.post(
+        f"/api/rosters/{roster_id}/conflicts/scan",
+        headers=employee_headers,
+    )
+    assert unauthorized.status_code == 403
+    unauthorized_resolution = client.post(
+        f"/api/rosters/{roster_id}/conflicts/{leave_conflict['id']}/resolve",
+        headers=employee_headers,
+        json={"backup_employee_id": str(backup.id)},
+    )
+    assert unauthorized_resolution.status_code == 403
+
+    invalid_resolution = client.post(
+        f"/api/rosters/{roster_id}/conflicts/{leave_conflict['id']}/resolve",
+        headers=headers,
+        json={"backup_employee_id": str(unavailable.id)},
+    )
+    assert invalid_resolution.status_code == 409
+    resolution = client.post(
+        f"/api/rosters/{roster_id}/conflicts/{leave_conflict['id']}/resolve",
+        headers=headers,
+        json={
+            "backup_employee_id": str(backup.id),
+            "resolution_note": "Approved test backup",
+        },
+    )
+    assert resolution.status_code == 200, resolution.text
+    draft = resolution.json()
+    assert draft["is_published"] is False
+    assert draft["requires_review"] is True
+    source = client.get(f"/api/rosters/{roster_id}", headers=headers).json()
+    assert source["is_published"] is True
+    with session_factory() as db:
+        edited_entry = (
+            db.query(RosterEntry)
+            .filter_by(
+                roster_version_id=UUID(draft["id"]),
+                work_date=work_date,
+                process_id=process.id,
+            )
+            .one()
+        )
+        assert edited_entry.employee_id == backup.id
+
+
+def test_insufficient_staffing_recommends_add_and_applies_valid_backup(roster_system) -> None:
+    client, session_factory = roster_system
+    headers = _admin_headers(client)
+    first = _employee(session_factory, "employee01@datastraw.test")
+    backup = _employee(session_factory, "employee02@datastraw.test")
+    _, process = _add_process(
+        session_factory, "ADD-BACKUP", [first, backup], minimum=2
+    )
+    work_date = date(YEAR, 1, 3)
+    roster_id = _create_manual_roster(
+        session_factory,
+        [
+            (employee.id, process.id, date(YEAR, 1, day))
+            for day in (3, 10, 17, 24, 31)
+            for employee in ([first] if day == 3 else [first, backup])
+        ],
+    )
+
+    scan = client.post(
+        f"/api/rosters/{roster_id}/conflicts/scan",
+        headers=headers,
+    )
+    shortage = next(
+        item for item in scan.json()
+        if item["conflict_type"] == "INSUFFICIENT_STAFFING"
+        and item["work_date"] == work_date.isoformat()
+    )
+    assert any(
+        item["employee_id"] == str(backup.id) and item["action"] == "ADD"
+        for item in shortage["backup_recommendations"]
+    )
+    applied = client.post(
+        f"/api/rosters/{roster_id}/conflicts/{shortage['id']}/resolve",
+        headers=headers,
+        json={"backup_employee_id": str(backup.id)},
+    )
+    assert applied.status_code == 200, applied.text
+    coverage = client.get(
+        f"/api/rosters/{applied.json()['id']}/coverage", headers=headers
+    ).json()
+    jan3_requirement = next(
+        item for item in coverage["requirements"]
+        if item["process_id"] == str(process.id)
+        and item["date"] == work_date.isoformat()
+    )
+    assert jan3_requirement["assigned_staff"] == 2
+    assert jan3_requirement["covered"] is True
+    with session_factory() as db:
+        entries = db.query(RosterEntry).filter_by(roster_version_id=roster_id).all()
+        assert {entry.employee_id for entry in entries} == {first.id, backup.id}
+
+
+def test_cross_brand_conflict_reports_coverage_impact(roster_system) -> None:
+    client, session_factory = roster_system
+    headers = _admin_headers(client)
+    employee = _employee(session_factory, "employee01@datastraw.test")
+    _, first_process = _add_process(
+        session_factory, "CROSS-IMPACT-A", [employee], start=time(9), end=time(17)
+    )
+    _, second_process = _add_process(
+        session_factory, "CROSS-IMPACT-B", [employee], start=time(12), end=time(20)
+    )
+    work_date = date(YEAR, 1, 3)
+    roster_id = _create_manual_roster(
+        session_factory,
+        [
+            (employee.id, first_process.id, work_date),
+            (employee.id, second_process.id, work_date),
+        ],
+    )
+
+    response = client.post(
+        f"/api/rosters/{roster_id}/conflicts/scan",
+        headers=headers,
+    )
+    types = {item["conflict_type"] for item in response.json()}
+
+    assert RosterConflictType.CROSS_BRAND_CONFLICT.value in types
+    assert RosterConflictType.COVERAGE_IMPACT.value in types
+
+
+def test_same_brand_overlaps_and_daily_capacity_are_detected(roster_system) -> None:
+    client, session_factory = roster_system
+    headers = _admin_headers(client)
+    employee = _employee(session_factory, "employee01@datastraw.test")
+    _, process = _add_process(
+        session_factory, "SAME-BRAND-OVERLAP", [employee], start=time(9), end=time(17)
+    )
+    work_date = date(YEAR, 1, 3)
+    with session_factory.begin() as db:
+        db.get(Employee, employee.id).max_daily_work_minutes = 600
+        db.add(
+            OperatingRule(
+                process_id=process.id,
+                day_of_week=work_date.weekday(),
+                shift_code="LATE",
+                start_time=time(12),
+                end_time=time(20),
+                min_staff=1,
+                max_staff=2,
+                effective_from=date(YEAR, 1, 1),
+                is_active=True,
+            )
+        )
+        db.flush()
+        roster = RosterVersion(
+            year=YEAR,
+            month=MONTH,
+            version_number=100,
+            solver_status=RosterSolverStatus.FEASIBLE,
+            is_published=True,
+        )
+        db.add(roster)
+        db.flush()
+        for rule in db.query(OperatingRule).filter_by(process_id=process.id).all():
+            db.add(
+                RosterEntry(
+                    roster_version_id=roster.id,
+                    employee_id=employee.id,
+                    work_date=work_date,
+                    brand_id=process.brand_id,
+                    process_id=process.id,
+                    operating_rule_id=rule.id,
+                    shift_code=rule.shift_code,
+                    start_time=rule.start_time,
+                    end_time=rule.end_time,
+                )
+            )
+        roster_id = roster.id
+
+    response = client.post(
+        f"/api/rosters/{roster_id}/conflicts/scan",
+        headers=headers,
+    )
+    types = {item["conflict_type"] for item in response.json()}
+    assert RosterConflictType.OVERLAPPING_ASSIGNMENT.value in types
+    assert RosterConflictType.CAPACITY_EXCEEDED.value in types
+
+
+def test_expired_assignments_are_excluded_from_generation(roster_system) -> None:
+    client, session_factory = roster_system
+    headers = _admin_headers(client)
+    expired = _employee(session_factory, "employee01@datastraw.test")
+    active = _employee(session_factory, "employee02@datastraw.test")
+    _, process = _add_process(
+        session_factory, "EXPIRED-GENERATION", [expired, active]
+    )
+    with session_factory.begin() as db:
+        assignment = db.query(EmployeeAssignment).filter_by(
+            employee_id=expired.id,
+            process_id=process.id,
+        ).one()
+        assignment.effective_to = date(YEAR, 1, 2)
+
+    result = _generate(client, headers)
+    detail = client.get(
+        f"/api/rosters/{result['id']}", headers=headers
+    ).json()
+    jan3_entries = [
+        entry for entry in detail["entries"] if entry["work_date"] == "2028-01-03"
+    ]
+
+    assert result["solver_status"] in {"OPTIMAL", "FEASIBLE"}
+    assert jan3_entries
+    assert all(entry["employee_id"] == str(active.id) for entry in jan3_entries)
+
+
+def test_dashboard_metrics_filters_and_role_scoping_use_published_roster(roster_system) -> None:
+    client, session_factory = roster_system
+    headers = _admin_headers(client)
+    first_employee = _employee(session_factory, "employee01@datastraw.test")
+    second_employee = _employee(session_factory, "employee02@datastraw.test")
+    _, first_process = _add_process(
+        session_factory, "DASHBOARD-ONE", [first_employee, second_employee]
+    )
+    _, second_process = _add_process(
+        session_factory, "DASHBOARD-TWO", [second_employee]
+    )
+    generated = _generate(client, headers)
+    assert generated["solver_status"] in {"OPTIMAL", "FEASIBLE"}
+
+    with session_factory.begin() as db:
+        target_entry = db.query(RosterEntry).filter_by(
+            roster_version_id=UUID(generated["id"]),
+            employee_id=first_employee.id,
+        ).order_by(RosterEntry.work_date).first()
+        assert target_entry is not None
+        db.add_all(
+            [
+                Leave(
+                    employee_id=first_employee.id,
+                    start_date=target_entry.work_date,
+                    end_date=target_entry.work_date,
+                    status=LeaveStatus.APPROVED,
+                    reason="Dashboard approved leave",
+                ),
+                Leave(
+                    employee_id=first_employee.id,
+                    start_date=date(YEAR, 1, 28),
+                    end_date=date(YEAR, 1, 28),
+                    status=LeaveStatus.PENDING,
+                    reason="Dashboard pending leave",
+                ),
+                EmployeeWeeklyOff(
+                    employee_id=first_employee.id,
+                    day_of_week=0,
+                    effective_from=date(YEAR, 1, 1),
+                    is_active=True,
+                ),
+            ]
+        )
+    scanned = client.post(
+        f"/api/rosters/{generated['id']}/conflicts/scan",
+        headers=headers,
+    )
+    assert scanned.status_code == 200
+
+    dashboard = client.get("/api/dashboard?year=2028&month=1", headers=headers)
+    assert dashboard.status_code == 200, dashboard.text
+    result = dashboard.json()
+    roster_detail = client.get(
+        f"/api/rosters/{generated['id']}", headers=headers
+    ).json()
+
+    assert result["metrics"]["total_employees"] == 127
+    assert result["metrics"]["active_brands"] == 2
+    assert result["metrics"]["active_processes"] == 2
+    assert result["metrics"]["staffing_coverage_percent"] == 100
+    assert result["metrics"]["employees_on_leave"] == 1
+    assert result["metrics"]["pending_approvals"] == 1
+    assert result["metrics"]["upcoming_weekly_offs"] >= 1
+    assert result["metrics"]["unresolved_conflicts"] > 0
+    assert {row["id"] for row in result["entries"]} == {
+        row["id"] for row in roster_detail["entries"]
+    }
+
+    process_filtered = client.get(
+        f"/api/dashboard?year=2028&month=1&process_id={first_process.id}",
+        headers=headers,
+    )
+    assert process_filtered.status_code == 200
+    filtered = process_filtered.json()
+    assert all(row["process_id"] == str(first_process.id) for row in filtered["entries"])
+    assert all(row["process_id"] == str(first_process.id) for row in filtered["coverage_by_process"])
+
+    second_process_filtered = client.get(
+        f"/api/dashboard?year=2028&month=1&process_id={second_process.id}",
+        headers=headers,
+    )
+    assert second_process_filtered.status_code == 200
+    assert all(
+        row["process_id"] == str(second_process.id)
+        for row in second_process_filtered.json()["entries"]
+    )
+
+    searched = client.get(
+        "/api/dashboard?year=2028&month=1&search=employee01%40datastraw.test&sort_by=employee&sort_order=desc",
+        headers=headers,
+    )
+    assert searched.status_code == 200
+    searched_entries = searched.json()["entries"]
+    assert searched_entries
+    assert all(
+        row["employee_id"] == str(first_employee.id)
+        for row in searched_entries
+    )
+
+    date_filtered = client.get(
+        "/api/dashboard?year=2028&month=1&date_from=2028-01-03&date_to=2028-01-03",
+        headers=headers,
+    )
+    assert date_filtered.status_code == 200
+    assert all(row["work_date"] == "2028-01-03" for row in date_filtered.json()["entries"])
+    assert client.get(
+        "/api/dashboard?year=2028&month=1&date_from=2028-01-31&date_to=2028-01-01",
+        headers=headers,
+    ).status_code == 422
+
+    employee_login = client.post(
+        "/api/auth/login",
+        json={"email": "employee01@datastraw.test", "password": "DemoEmployee!234"},
+    )
+    employee_headers = {
+        "Authorization": f"Bearer {employee_login.json()['access_token']}"
+    }
+    employee_view = client.get(
+        "/api/dashboard?year=2028&month=1&view=employee",
+        headers=employee_headers,
+    )
+    assert employee_view.status_code == 200
+    scoped = employee_view.json()
+    assert scoped["metrics"]["total_employees"] == 1
+    assert all(
+        row["employee_id"] == str(first_employee.id)
+        for row in scoped["entries"]
+    )
+    no_access = client.get(
+        f"/api/dashboard?year=2028&month=1&employee_id={second_employee.id}",
+        headers=employee_headers,
+    )
+    assert no_access.status_code == 200
+    assert no_access.json()["entries"] == []
+
+    lead_login = client.post(
+        "/api/auth/login",
+        json={"email": "lead-01@datastraw.test", "password": "DemoLead!234"},
+    )
+    lead_headers = {"Authorization": f"Bearer {lead_login.json()['access_token']}"}
+    lead_user = client.get("/api/auth/me", headers=lead_headers).json()
+    pod_view = client.get(
+        "/api/dashboard?year=2028&month=1&view=pod",
+        headers=lead_headers,
+    )
+    assert pod_view.status_code == 200
+    pod_result = pod_view.json()
+    assert all(
+        row["pod_id"] == lead_user["pod_id"]
+        for row in pod_result["entries"]
+    )
+    assert all(
+        option["pod_id"] == lead_user["pod_id"]
+        for option in pod_result["filters"]["employees"]
+    )
+
+
+def test_manual_roster_edits_create_validated_versions_and_audit(roster_system) -> None:
+    client, session_factory = roster_system
+    headers = _admin_headers(client)
+    employees = [
+        _employee(session_factory, f"employee{index:02d}@datastraw.test")
+        for index in (1, 2)
+    ]
+    _add_process(session_factory, "MANUAL-EDIT", employees)
+    source = _generate(client, headers)
+    assert source["is_published"] is True
+    source_detail = client.get(
+        f"/api/rosters/{source['id']}", headers=headers
+    ).json()
+    target = source_detail["entries"][0]
+    replacement_id = next(
+        str(employee.id)
+        for employee in employees
+        if str(employee.id) != target["employee_id"]
+    )
+    duplicate = client.post(
+        f"/api/rosters/{source['id']}/edits",
+        headers=headers,
+        json={
+            "action": "ASSIGN",
+            "employee_id": target["employee_id"],
+            "work_date": target["work_date"],
+            "operating_rule_id": target["operating_rule_id"],
+        },
+    )
+    assert duplicate.status_code == 409
+    assert "already assigned" in duplicate.json()["detail"]
+
+    response = client.post(
+        f"/api/rosters/{source['id']}/edits",
+        headers=headers,
+        json={
+            "action": "REPLACE",
+            "entry_id": target["id"],
+            "employee_id": replacement_id,
+        },
+    )
+
+    assert response.status_code == 200, response.text
+    draft = response.json()
+    assert draft["is_published"] is False
+    assert draft["requires_review"] is True
+    assert draft["id"] != source["id"]
+    unchanged_source = client.get(
+        f"/api/rosters/{source['id']}", headers=headers
+    ).json()
+    assert unchanged_source["entries"] == source_detail["entries"]
+    draft_entries = {
+        (entry["work_date"], entry["process_id"], entry["operating_rule_id"]):
+        entry["employee_id"]
+        for entry in draft["entries"]
+    }
+    source_entries = {
+        (entry["work_date"], entry["process_id"], entry["operating_rule_id"]):
+        entry["employee_id"]
+        for entry in source_detail["entries"]
+    }
+    target_key = (
+        target["work_date"],
+        target["process_id"],
+        target["operating_rule_id"],
+    )
+    assert draft_entries[target_key] == replacement_id
+    assert all(
+        draft_entries[key] == employee_id
+        for key, employee_id in source_entries.items()
+        if key != target_key
+    )
+
+    assigned = client.post(
+        f"/api/rosters/{draft['id']}/edits",
+        headers=headers,
+        json={
+            "action": "ASSIGN",
+            "employee_id": target["employee_id"],
+            "work_date": target["work_date"],
+            "operating_rule_id": target["operating_rule_id"],
+        },
+    )
+    assert assigned.status_code == 200, assigned.text
+    assigned_draft = assigned.json()
+    extra_assignment = next(
+        entry
+        for entry in assigned_draft["entries"]
+        if entry["work_date"] == target["work_date"]
+        and entry["operating_rule_id"] == target["operating_rule_id"]
+        and entry["employee_id"] == target["employee_id"]
+    )
+    removed = client.post(
+        f"/api/rosters/{assigned_draft['id']}/edits",
+        headers=headers,
+        json={"action": "REMOVE", "entry_id": extra_assignment["id"]},
+    )
+    assert removed.status_code == 200, removed.text
+    draft = removed.json()
+    assert draft["entry_count"] == source["entry_count"]
+
+    published = client.post(
+        f"/api/rosters/{draft['id']}/select",
+        headers=headers,
+    )
+    assert published.status_code == 200, published.text
+    assert published.json()["is_published"] is True
+    assert published.json()["requires_review"] is False
+    history = client.get(
+        f"/api/rosters/{draft['id']}/history", headers=headers
+    )
+    assert history.status_code == 200
+    assert {item["action"] for item in history.json()} >= {
+        "REPLACE",
+        "ASSIGN",
+        "REMOVE",
+        "REVIEW_AND_PUBLISH",
+    }
+
+
+def test_invalid_manual_edit_is_rejected_without_creating_a_version(roster_system) -> None:
+    client, session_factory = roster_system
+    headers = _admin_headers(client)
+    employee = _employee(session_factory, "employee01@datastraw.test")
+    not_assigned = _employee(session_factory, "employee02@datastraw.test")
+    _add_process(session_factory, "INVALID-MANUAL-EDIT", [employee])
+    source = _generate(client, headers)
+    source_detail = client.get(
+        f"/api/rosters/{source['id']}", headers=headers
+    ).json()
+    target = source_detail["entries"][0]
+
+    response = client.post(
+        f"/api/rosters/{source['id']}/edits",
+        headers=headers,
+        json={
+            "action": "REPLACE",
+            "entry_id": target["id"],
+            "employee_id": str(not_assigned.id),
+        },
+    )
+
+    assert response.status_code == 409
+    detail = response.json()["detail"]
+    assert detail["violations"]
+    assert any(
+        item["type"] == "INVALID_ASSIGNMENT" for item in detail["violations"]
+    )
+    versions = client.get("/api/rosters", headers=headers).json()
+    assert [version["id"] for version in versions] == [source["id"]]
+    assert client.get(
+        f"/api/rosters/{source['id']}", headers=headers
+    ).json()["entries"] == source_detail["entries"]
+
+
+def test_approved_leave_recommends_draft_and_preserves_unaffected_assignments(roster_system) -> None:
+    client, session_factory = roster_system
+    headers = _admin_headers(client)
+    employees = [
+        _employee(session_factory, f"employee{index:02d}@datastraw.test")
+        for index in (1, 2, 3)
+    ]
+    _, process = _add_process(session_factory, "LEAVE-IMPACT", employees)
+    source = _generate(client, headers)
+    source_detail = client.get(
+        f"/api/rosters/{source['id']}", headers=headers
+    ).json()
+    target = source_detail["entries"][0]
+    with session_factory.begin() as db:
+        leave = Leave(
+            employee_id=UUID(target["employee_id"]),
+            start_date=date.fromisoformat(target["work_date"]),
+            end_date=date.fromisoformat(target["work_date"]),
+            status=LeaveStatus.PENDING,
+            reason="Phase 9 approval impact test",
+        )
+        db.add(leave)
+        db.flush()
+        leave_id = leave.id
+
+    decision = client.post(
+        f"/api/leaves/{leave_id}/decision",
+        headers=headers,
+        json={"approved": True, "comment": "Approved for impact test"},
+    )
+    assert decision.status_code == 200, decision.text
+    impact_response = client.get("/api/rosters/impacts", headers=headers)
+    assert impact_response.status_code == 200
+    impact = next(
+        item
+        for item in impact_response.json()
+        if item["roster_version_id"] == source["id"]
+        and item["change_type"] == "APPROVED_LEAVE"
+    )
+    assert any(
+        entry["employee_id"] == target["employee_id"]
+        and entry["work_date"] == target["work_date"]
+        and entry["process_id"] == str(process.id)
+        for entry in impact["affected_entries"]
+    )
+
+    regeneration = client.post(
+        f"/api/rosters/{source['id']}/regenerate",
+        headers=headers,
+        json={"impact_id": impact["id"]},
+    )
+    assert regeneration.status_code == 200, regeneration.text
+    draft = regeneration.json()
+    assert draft["solver_status"] in {"OPTIMAL", "FEASIBLE"}
+    assert draft["is_published"] is False
+    assert draft["requires_review"] is True
+    regenerated_detail = client.get(
+        f"/api/rosters/{draft['id']}", headers=headers
+    ).json()
+    unaffected_source = {
+        (entry["work_date"], entry["process_id"], entry["operating_rule_id"]):
+        entry["employee_id"]
+        for entry in source_detail["entries"]
+        if entry["work_date"] != target["work_date"]
+    }
+    unaffected_regenerated = {
+        (entry["work_date"], entry["process_id"], entry["operating_rule_id"]):
+        entry["employee_id"]
+        for entry in regenerated_detail["entries"]
+        if entry["work_date"] != target["work_date"]
+    }
+    assert unaffected_regenerated == unaffected_source
+    assert client.get(
+        f"/api/rosters/{source['id']}", headers=headers
+    ).json()["is_published"] is True
+    history = client.get(
+        f"/api/rosters/{draft['id']}/history", headers=headers
+    ).json()
+    assert any(item["action"] == "REGENERATE" for item in history)
+
+
+def test_availability_change_reports_affected_employee_and_process(roster_system) -> None:
+    client, session_factory = roster_system
+    headers = _admin_headers(client)
+    employees = [
+        _employee(session_factory, f"employee{index:02d}@datastraw.test")
+        for index in (1, 2)
+    ]
+    _, process = _add_process(session_factory, "AVAILABILITY-IMPACT", employees)
+    source = _generate(client, headers)
+    detail = client.get(f"/api/rosters/{source['id']}", headers=headers).json()
+    target = detail["entries"][0]
+
+    with session_factory() as db:
+        availability = db.query(EmployeeAvailability).filter_by(
+            employee_id=UUID(target["employee_id"]),
+            day_of_week=date.fromisoformat(target["work_date"]).weekday(),
+        ).first()
+        assert availability is not None
+        availability_id = availability.id
+    response = client.delete(
+        f"/api/schedules/availability/{availability_id}",
+        headers=headers,
+    )
+
+    assert response.status_code == 204, response.text
+    impacts = client.get("/api/rosters/impacts", headers=headers).json()
+    impact = next(
+        item
+        for item in impacts
+        if item["roster_version_id"] == source["id"]
+        and item["change_type"] == "EMPLOYEE_AVAILABILITY_CHANGED"
+    )
+    assert any(
+        entry["employee_id"] == target["employee_id"]
+        and entry["process_id"] == str(process.id)
+        and entry["work_date"] == target["work_date"]
+        for entry in impact["affected_entries"]
+    )
+    assert client.get(
+        f"/api/rosters/{source['id']}", headers=headers
+    ).json()["entries"] == detail["entries"]
+
+
+def test_assignment_and_operating_rule_changes_report_impacts(roster_system) -> None:
+    client, session_factory = roster_system
+    headers = _admin_headers(client)
+    employees = [
+        _employee(session_factory, f"employee{index:02d}@datastraw.test")
+        for index in (1, 2, 3)
+    ]
+    _, process = _add_process(session_factory, "RULE-ASSIGNMENT-IMPACT", employees[:2])
+    source = _generate(client, headers)
+
+    assignment = client.post(
+        "/api/schedules/assignments",
+        headers=headers,
+        json={
+            "employee_id": str(employees[2].id),
+            "process_id": str(process.id),
+            "is_active": True,
+            "effective_from": "2028-01-01",
+            "effective_to": None,
+        },
+    )
+    assert assignment.status_code == 201, assignment.text
+
+    with session_factory() as db:
+        rule = db.query(OperatingRule).filter_by(process_id=process.id).one()
+        rule_id = rule.id
+        rule_payload = {
+            "process_id": str(rule.process_id),
+            "day_of_week": rule.day_of_week,
+            "shift_code": rule.shift_code,
+            "start_time": rule.start_time.isoformat(),
+            "end_time": rule.end_time.isoformat(),
+            "min_staff": 2,
+            "max_staff": rule.max_staff,
+            "effective_from": rule.effective_from.isoformat(),
+            "effective_to": (
+                rule.effective_to.isoformat() if rule.effective_to else None
+            ),
+            "is_active": True,
+        }
+    updated_rule = client.put(
+        f"/api/scheduling/operating-rules/{rule_id}",
+        headers=headers,
+        json=rule_payload,
+    )
+    assert updated_rule.status_code == 200, updated_rule.text
+
+    impacts = client.get("/api/rosters/impacts", headers=headers).json()
+    assignment_impact = next(
+        item
+        for item in impacts
+        if item["roster_version_id"] == source["id"]
+        and item["change_type"] == "EMPLOYEE_ASSIGNMENT_ADDED"
+    )
+    rule_impact = next(
+        item
+        for item in impacts
+        if item["roster_version_id"] == source["id"]
+        and item["change_type"] == "OPERATING_RULE_CHANGED"
+    )
+    assert any(
+        entry["process_id"] == str(process.id)
+        for entry in assignment_impact["affected_entries"]
+    )
+    assert any(
+        entry["process_id"] == str(process.id)
+        and entry["record_type"] == "OPERATING_RULE"
+        for entry in rule_impact["affected_entries"]
+    )

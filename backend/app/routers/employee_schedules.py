@@ -8,13 +8,17 @@ from app.database import get_db
 from app.dependencies import get_current_user, require_employee_access, require_roles
 from app.models import (
     Employee,
+    EmployeeAssignment,
     EmployeeAvailability,
     EmployeeRole,
     EmployeeScheduleException,
     EmployeeWeeklyOff,
+    Process,
     WeeklyOffPreference,
 )
 from app.schemas.schedules import (
+    EmployeeAssignmentInput,
+    EmployeeAssignmentResponse,
     EmployeeChoice,
     EmployeeWeeklyOffInput,
     EmployeeWeeklyOffResponse,
@@ -32,8 +36,10 @@ from app.services.scheduling import (
     require_active_employee,
     require_process_assignment,
 )
+from app.services.roster_impacts import record_roster_change_impact
 
 router = APIRouter(prefix="/api/schedules", tags=["employee schedules"])
+MANAGER = require_roles(EmployeeRole.ADMIN, EmployeeRole.OPERATIONS_MANAGER)
 
 
 @router.get("/employees", response_model=list[EmployeeChoice])
@@ -57,6 +63,107 @@ def list_schedule_employees(
         )
         for row in rows
     ]
+
+
+@router.post(
+    "/assignments",
+    response_model=EmployeeAssignmentResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+def create_employee_assignment(
+    payload: EmployeeAssignmentInput,
+    db: Session = Depends(get_db),
+    current_user: Employee = Depends(MANAGER),
+) -> EmployeeAssignment:
+    employee = require_active_employee(db, payload.employee_id)
+    process = db.get(Process, payload.process_id)
+    if process is None or not process.is_active:
+        raise HTTPException(status_code=404, detail="Active process not found")
+    duplicate = db.scalar(
+        select(EmployeeAssignment.id).where(
+            EmployeeAssignment.employee_id == employee.id,
+            EmployeeAssignment.process_id == process.id,
+        )
+    )
+    if duplicate is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This employee already has an assignment for the process.",
+        )
+    assignment = EmployeeAssignment(**payload.model_dump())
+    db.add(assignment)
+    db.flush()
+    record_roster_change_impact(
+        db,
+        change_type="EMPLOYEE_ASSIGNMENT_ADDED",
+        source_record_id=assignment.id,
+        changed_by_employee_id=current_user.id,
+        start_date=assignment.effective_from,
+        end_date=assignment.effective_to,
+        process_id=assignment.process_id,
+        restrict_employee_to_coverage=False,
+    )
+    db.commit()
+    db.refresh(assignment)
+    return assignment
+
+
+@router.put(
+    "/assignments/{assignment_id}",
+    response_model=EmployeeAssignmentResponse,
+)
+def update_employee_assignment(
+    assignment_id: UUID,
+    payload: EmployeeAssignmentInput,
+    db: Session = Depends(get_db),
+    current_user: Employee = Depends(MANAGER),
+) -> EmployeeAssignment:
+    assignment = db.get(EmployeeAssignment, assignment_id)
+    if assignment is None:
+        raise HTTPException(status_code=404, detail="Employee assignment not found")
+    employee = require_active_employee(db, payload.employee_id)
+    process = db.get(Process, payload.process_id)
+    if process is None or not process.is_active:
+        raise HTTPException(status_code=404, detail="Active process not found")
+    duplicate = db.scalar(
+        select(EmployeeAssignment.id).where(
+            EmployeeAssignment.employee_id == employee.id,
+            EmployeeAssignment.process_id == process.id,
+            EmployeeAssignment.id != assignment.id,
+        )
+    )
+    if duplicate is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This employee already has an assignment for the process.",
+        )
+    record_roster_change_impact(
+        db,
+        change_type="EMPLOYEE_ASSIGNMENT_CHANGED",
+        source_record_id=assignment.id,
+        changed_by_employee_id=current_user.id,
+        start_date=assignment.effective_from,
+        end_date=assignment.effective_to,
+        employee_id=assignment.employee_id,
+        process_id=assignment.process_id,
+        restrict_employee_to_coverage=False,
+    )
+    for key, value in payload.model_dump().items():
+        setattr(assignment, key, value)
+    record_roster_change_impact(
+        db,
+        change_type="EMPLOYEE_ASSIGNMENT_CHANGED",
+        source_record_id=assignment.id,
+        changed_by_employee_id=current_user.id,
+        start_date=assignment.effective_from,
+        end_date=assignment.effective_to,
+        employee_id=assignment.employee_id,
+        process_id=assignment.process_id,
+        restrict_employee_to_coverage=False,
+    )
+    db.commit()
+    db.refresh(assignment)
+    return assignment
 
 
 @router.get(
@@ -103,6 +210,15 @@ def create_availability(
     )
     availability = EmployeeAvailability(**payload.model_dump())
     db.add(availability)
+    db.flush()
+    record_roster_change_impact(
+        db,
+        change_type="EMPLOYEE_AVAILABILITY_CHANGED",
+        source_record_id=availability.id,
+        changed_by_employee_id=current_user.id,
+        employee_id=availability.employee_id,
+        day_of_week=availability.day_of_week,
+    )
     db.commit()
     db.refresh(availability)
     return availability
@@ -119,6 +235,14 @@ def delete_availability(
         raise HTTPException(status_code=404, detail="Availability record not found")
     employee = require_active_employee(db, availability.employee_id)
     require_employee_access(current_user, employee)
+    record_roster_change_impact(
+        db,
+        change_type="EMPLOYEE_AVAILABILITY_CHANGED",
+        source_record_id=availability.id,
+        changed_by_employee_id=current_user.id,
+        employee_id=availability.employee_id,
+        day_of_week=availability.day_of_week,
+    )
     db.delete(availability)
     db.commit()
 
@@ -162,7 +286,9 @@ def create_schedule_exception(
     employee = require_active_employee(db, payload.employee_id)
     require_employee_access(current_user, employee)
     if payload.process_id is not None:
-        require_process_assignment(db, payload.employee_id, payload.process_id)
+        require_process_assignment(
+            db, payload.employee_id, payload.process_id, payload.exception_date
+        )
     ensure_schedule_exception_no_overlap(
         db,
         payload.employee_id,
@@ -173,6 +299,17 @@ def create_schedule_exception(
     )
     exception = EmployeeScheduleException(**payload.model_dump())
     db.add(exception)
+    db.flush()
+    record_roster_change_impact(
+        db,
+        change_type="EMPLOYEE_SCHEDULE_EXCEPTION_CHANGED",
+        source_record_id=exception.id,
+        changed_by_employee_id=current_user.id,
+        start_date=exception.exception_date,
+        end_date=exception.exception_date,
+        employee_id=exception.employee_id,
+        process_id=exception.process_id,
+    )
     db.commit()
     db.refresh(exception)
     return exception
@@ -189,6 +326,16 @@ def delete_schedule_exception(
         raise HTTPException(status_code=404, detail="Schedule exception not found")
     employee = require_active_employee(db, exception.employee_id)
     require_employee_access(current_user, employee)
+    record_roster_change_impact(
+        db,
+        change_type="EMPLOYEE_SCHEDULE_EXCEPTION_CHANGED",
+        source_record_id=exception.id,
+        changed_by_employee_id=current_user.id,
+        start_date=exception.exception_date,
+        end_date=exception.exception_date,
+        employee_id=exception.employee_id,
+        process_id=exception.process_id,
+    )
     db.delete(exception)
     db.commit()
 
@@ -235,6 +382,18 @@ def create_weekly_off(
         )
     weekly_off = EmployeeWeeklyOff(**payload.model_dump())
     db.add(weekly_off)
+    db.flush()
+    if weekly_off.is_active:
+        record_roster_change_impact(
+            db,
+            change_type="EMPLOYEE_WEEKLY_OFF_CHANGED",
+            source_record_id=weekly_off.id,
+            changed_by_employee_id=current_user.id,
+            start_date=weekly_off.effective_from,
+            end_date=weekly_off.effective_to,
+            employee_id=weekly_off.employee_id,
+            day_of_week=weekly_off.day_of_week,
+        )
     db.commit()
     db.refresh(weekly_off)
     return weekly_off
@@ -255,6 +414,17 @@ def update_weekly_off(
         raise HTTPException(status_code=404, detail="Weekly-off record not found")
     employee = require_active_employee(db, payload.employee_id)
     require_employee_access(current_user, employee)
+    if weekly_off.is_active:
+        record_roster_change_impact(
+            db,
+            change_type="EMPLOYEE_WEEKLY_OFF_CHANGED",
+            source_record_id=weekly_off.id,
+            changed_by_employee_id=current_user.id,
+            start_date=weekly_off.effective_from,
+            end_date=weekly_off.effective_to,
+            employee_id=weekly_off.employee_id,
+            day_of_week=weekly_off.day_of_week,
+        )
     if payload.is_active:
         ensure_employee_weekly_off_no_overlap(
             db,
@@ -266,6 +436,17 @@ def update_weekly_off(
         )
     for key, value in payload.model_dump().items():
         setattr(weekly_off, key, value)
+    if weekly_off.is_active:
+        record_roster_change_impact(
+            db,
+            change_type="EMPLOYEE_WEEKLY_OFF_CHANGED",
+            source_record_id=weekly_off.id,
+            changed_by_employee_id=current_user.id,
+            start_date=weekly_off.effective_from,
+            end_date=weekly_off.effective_to,
+            employee_id=weekly_off.employee_id,
+            day_of_week=weekly_off.day_of_week,
+        )
     db.commit()
     db.refresh(weekly_off)
     return weekly_off

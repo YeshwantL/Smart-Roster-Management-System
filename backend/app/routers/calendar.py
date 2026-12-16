@@ -36,6 +36,7 @@ from app.services.scheduling import (
     require_active_process,
     resolve_operating_day,
 )
+from app.services.roster_impacts import record_roster_change_impact
 
 router = APIRouter(prefix="/api/scheduling", tags=["scheduling"])
 MANAGER = require_roles(EmployeeRole.ADMIN, EmployeeRole.OPERATIONS_MANAGER)
@@ -108,7 +109,7 @@ def list_operating_calendars(
 def create_operating_calendar(
     payload: OperatingCalendarInput,
     db: Session = Depends(get_db),
-    _: Employee = Depends(MANAGER),
+    current_user: Employee = Depends(MANAGER),
 ) -> OperatingCalendar:
     require_active_process(db, payload.process_id)
     ensure_operating_calendar_no_overlap(
@@ -116,6 +117,16 @@ def create_operating_calendar(
     )
     calendar = OperatingCalendar(**payload.model_dump())
     db.add(calendar)
+    db.flush()
+    record_roster_change_impact(
+        db,
+        change_type="OPERATING_CALENDAR_CHANGED",
+        source_record_id=calendar.id,
+        changed_by_employee_id=current_user.id,
+        start_date=calendar.effective_from,
+        end_date=calendar.effective_to,
+        process_id=calendar.process_id,
+    )
     db.commit()
     db.refresh(calendar)
     return calendar
@@ -129,11 +140,20 @@ def update_operating_calendar(
     calendar_id: UUID,
     payload: OperatingCalendarInput,
     db: Session = Depends(get_db),
-    _: Employee = Depends(MANAGER),
+    current_user: Employee = Depends(MANAGER),
 ) -> OperatingCalendar:
     calendar = db.get(OperatingCalendar, calendar_id)
     if calendar is None:
         raise HTTPException(status_code=404, detail="Operating calendar not found")
+    record_roster_change_impact(
+        db,
+        change_type="OPERATING_CALENDAR_CHANGED",
+        source_record_id=calendar.id,
+        changed_by_employee_id=current_user.id,
+        start_date=calendar.effective_from,
+        end_date=calendar.effective_to,
+        process_id=calendar.process_id,
+    )
     require_active_process(db, payload.process_id)
     ensure_operating_calendar_no_overlap(
         db,
@@ -144,6 +164,15 @@ def update_operating_calendar(
     )
     for key, value in payload.model_dump().items():
         setattr(calendar, key, value)
+    record_roster_change_impact(
+        db,
+        change_type="OPERATING_CALENDAR_CHANGED",
+        source_record_id=calendar.id,
+        changed_by_employee_id=current_user.id,
+        start_date=calendar.effective_from,
+        end_date=calendar.effective_to,
+        process_id=calendar.process_id,
+    )
     db.commit()
     db.refresh(calendar)
     return calendar
@@ -173,7 +202,7 @@ def list_operating_rules(
 def create_operating_rule(
     payload: OperatingRuleInput,
     db: Session = Depends(get_db),
-    _: Employee = Depends(MANAGER),
+    current_user: Employee = Depends(MANAGER),
 ) -> OperatingRule:
     require_active_process(db, payload.process_id)
     if payload.is_active:
@@ -187,6 +216,18 @@ def create_operating_rule(
         )
     rule = OperatingRule(**payload.model_dump())
     db.add(rule)
+    db.flush()
+    if rule.is_active:
+        record_roster_change_impact(
+            db,
+            change_type="OPERATING_RULE_CHANGED",
+            source_record_id=rule.id,
+            changed_by_employee_id=current_user.id,
+            start_date=rule.effective_from,
+            end_date=rule.effective_to,
+            process_id=rule.process_id,
+            day_of_week=rule.day_of_week,
+        )
     db.commit()
     db.refresh(rule)
     return rule
@@ -197,11 +238,22 @@ def update_operating_rule(
     rule_id: UUID,
     payload: OperatingRuleInput,
     db: Session = Depends(get_db),
-    _: Employee = Depends(MANAGER),
+    current_user: Employee = Depends(MANAGER),
 ) -> OperatingRule:
     rule = db.get(OperatingRule, rule_id)
     if rule is None:
         raise HTTPException(status_code=404, detail="Operating rule not found")
+    if rule.is_active:
+        record_roster_change_impact(
+            db,
+            change_type="OPERATING_RULE_CHANGED",
+            source_record_id=rule.id,
+            changed_by_employee_id=current_user.id,
+            start_date=rule.effective_from,
+            end_date=rule.effective_to,
+            process_id=rule.process_id,
+            day_of_week=rule.day_of_week,
+        )
     require_active_process(db, payload.process_id)
     if payload.is_active:
         ensure_operating_rule_no_overlap(
@@ -215,6 +267,17 @@ def update_operating_rule(
         )
     for key, value in payload.model_dump().items():
         setattr(rule, key, value)
+    if rule.is_active:
+        record_roster_change_impact(
+            db,
+            change_type="OPERATING_RULE_CHANGED",
+            source_record_id=rule.id,
+            changed_by_employee_id=current_user.id,
+            start_date=rule.effective_from,
+            end_date=rule.effective_to,
+            process_id=rule.process_id,
+            day_of_week=rule.day_of_week,
+        )
     db.commit()
     db.refresh(rule)
     return rule
@@ -234,10 +297,19 @@ def list_holidays(
 def create_holiday(
     payload: HolidayInput,
     db: Session = Depends(get_db),
-    _: Employee = Depends(MANAGER),
+    current_user: Employee = Depends(MANAGER),
 ) -> Holiday:
     holiday = Holiday(**payload.model_dump())
     db.add(holiday)
+    db.flush()
+    record_roster_change_impact(
+        db,
+        change_type="PUBLIC_HOLIDAY_CHANGED",
+        source_record_id=holiday.id,
+        changed_by_employee_id=current_user.id,
+        start_date=holiday.date,
+        end_date=holiday.date,
+    )
     try:
         db.commit()
     except IntegrityError:
@@ -255,14 +327,30 @@ def update_holiday(
     holiday_id: UUID,
     payload: HolidayInput,
     db: Session = Depends(get_db),
-    _: Employee = Depends(MANAGER),
+    current_user: Employee = Depends(MANAGER),
 ) -> Holiday:
     holiday = db.get(Holiday, holiday_id)
     if holiday is None:
         raise HTTPException(status_code=404, detail="Public holiday not found")
+    record_roster_change_impact(
+        db,
+        change_type="PUBLIC_HOLIDAY_CHANGED",
+        source_record_id=holiday.id,
+        changed_by_employee_id=current_user.id,
+        start_date=holiday.date,
+        end_date=holiday.date,
+    )
     holiday.date = payload.date
     holiday.name = payload.name
     holiday.description = payload.description
+    record_roster_change_impact(
+        db,
+        change_type="PUBLIC_HOLIDAY_CHANGED",
+        source_record_id=holiday.id,
+        changed_by_employee_id=current_user.id,
+        start_date=holiday.date,
+        end_date=holiday.date,
+    )
     try:
         db.commit()
     except IntegrityError:
@@ -302,10 +390,11 @@ def list_holiday_overrides(
 def set_holiday_override(
     payload: HolidayProcessOverrideInput,
     db: Session = Depends(get_db),
-    _: Employee = Depends(MANAGER),
+    current_user: Employee = Depends(MANAGER),
 ) -> HolidayProcessOverride:
     require_active_process(db, payload.process_id)
-    if db.get(Holiday, payload.holiday_id) is None:
+    holiday = db.get(Holiday, payload.holiday_id)
+    if holiday is None:
         raise HTTPException(status_code=404, detail="Public holiday not found")
     override = db.scalar(
         select(HolidayProcessOverride).where(
@@ -316,9 +405,28 @@ def set_holiday_override(
     if override is None:
         override = HolidayProcessOverride(**payload.model_dump())
         db.add(override)
+        db.flush()
     else:
+        record_roster_change_impact(
+            db,
+            change_type="HOLIDAY_PROCESS_OVERRIDE_CHANGED",
+            source_record_id=override.id,
+            changed_by_employee_id=current_user.id,
+            start_date=holiday.date,
+            end_date=holiday.date,
+            process_id=override.process_id,
+        )
         override.requires_coverage = payload.requires_coverage
         override.notes = payload.notes
+    record_roster_change_impact(
+        db,
+        change_type="HOLIDAY_PROCESS_OVERRIDE_CHANGED",
+        source_record_id=override.id,
+        changed_by_employee_id=current_user.id,
+        start_date=holiday.date,
+        end_date=holiday.date,
+        process_id=override.process_id,
+    )
     db.commit()
     db.refresh(override)
     return override

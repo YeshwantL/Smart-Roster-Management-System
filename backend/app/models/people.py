@@ -103,6 +103,10 @@ class EmployeeAssignment(UUIDPrimaryKey, TimestampMixin, Base):
         UniqueConstraint(
             "employee_id", "process_id", name="uq_employee_assignments_employee_process"
         ),
+        CheckConstraint(
+            "effective_to IS NULL OR effective_to >= effective_from",
+            name="ck_employee_assignment_effective_range",
+        ),
     )
 
     employee_id: Mapped[UUID] = mapped_column(
@@ -112,6 +116,10 @@ class EmployeeAssignment(UUIDPrimaryKey, TimestampMixin, Base):
         ForeignKey("processes.id", ondelete="CASCADE"), nullable=False, index=True
     )
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    effective_from: Mapped[date] = mapped_column(
+        Date, nullable=False, server_default=text("'1900-01-01'")
+    )
+    effective_to: Mapped[date | None] = mapped_column(Date, index=True)
 
     employee: Mapped["Employee"] = relationship(back_populates="assignments")
     process: Mapped["Process"] = relationship(back_populates="assignments")

@@ -46,7 +46,7 @@ def require_active_process(db: Session, process_id: UUID) -> Process:
 
 
 def require_process_assignment(
-    db: Session, employee_id: UUID, process_id: UUID
+    db: Session, employee_id: UUID, process_id: UUID, on_date: date
 ) -> None:
     require_active_employee(db, employee_id)
     require_active_process(db, process_id)
@@ -55,6 +55,11 @@ def require_process_assignment(
             EmployeeAssignment.employee_id == employee_id,
             EmployeeAssignment.process_id == process_id,
             EmployeeAssignment.is_active.is_(True),
+            EmployeeAssignment.effective_from <= on_date,
+            or_(
+                EmployeeAssignment.effective_to.is_(None),
+                EmployeeAssignment.effective_to >= on_date,
+            ),
         )
     )
     if assignment is None:

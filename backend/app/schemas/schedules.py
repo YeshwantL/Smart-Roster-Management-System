@@ -12,6 +12,26 @@ class EmployeeChoice(BaseModel):
     role: str
 
 
+class EmployeeAssignmentInput(BaseModel):
+    employee_id: UUID
+    process_id: UUID
+    is_active: bool = True
+    effective_from: date
+    effective_to: date | None = None
+
+    @model_validator(mode="after")
+    def validate_effective_range(self) -> "EmployeeAssignmentInput":
+        if self.effective_to is not None and self.effective_to < self.effective_from:
+            raise ValueError("effective_to must not be before effective_from")
+        return self
+
+
+class EmployeeAssignmentResponse(EmployeeAssignmentInput):
+    id: UUID
+
+    model_config = ConfigDict(from_attributes=True)
+
+
 class WeeklyAvailabilityInput(BaseModel):
     employee_id: UUID
     day_of_week: int = Field(ge=0, le=6)

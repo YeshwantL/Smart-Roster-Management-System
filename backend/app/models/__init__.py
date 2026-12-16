@@ -11,6 +11,9 @@ from app.models.enums import (
     HolidayPolicy,
     LeaveStatus,
     LeaveType,
+    RosterConflictSeverity,
+    RosterConflictStatus,
+    RosterConflictType,
     RosterEntryStatus,
     RosterSolverStatus,
 )
@@ -25,7 +28,13 @@ from app.models.people import (
     Leave,
     WeeklyOffPreference,
 )
-from app.models.roster import RosterEntry, RosterVersion
+from app.models.roster import (
+    RosterChangeImpact,
+    RosterConflict,
+    RosterEditAudit,
+    RosterEntry,
+    RosterVersion,
+)
 
 __all__ = [
     "Base",
@@ -50,6 +59,12 @@ __all__ = [
     "Process",
     "RosterEntry",
     "RosterEntryStatus",
+    "RosterConflict",
+    "RosterChangeImpact",
+    "RosterEditAudit",
+    "RosterConflictSeverity",
+    "RosterConflictStatus",
+    "RosterConflictType",
     "RosterSolverStatus",
     "RosterVersion",
     "WeeklyOffPreference",

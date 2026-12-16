@@ -1,6 +1,6 @@
 # DataStraw Smart Roster
 
-React, Vite, TypeScript, Tailwind CSS, FastAPI, SQLAlchemy 2, and Alembic. The authenticated dashboard includes process operating calendars, employee availability, weekly-off preferences, holidays, leave requests/reviews, and comp-off records. Roster generation is intentionally not implemented.
+React, Vite, TypeScript, Tailwind CSS, FastAPI, SQLAlchemy 2, and Alembic. The authenticated dashboard includes process operating calendars, employee availability, weekly-off preferences, holidays, leave requests/reviews, comp-off records, CP-SAT roster generation with fair alternative comparison, and manager-reviewed conflict detection with backup recommendations.
 
 ## Prerequisites
 
@@ -84,9 +84,25 @@ Key API routes:
 | `/api/scheduling/operating-calendars`, `/api/scheduling/operating-rules` | List and manage process-specific calendars and shifts |
 | `/api/scheduling/holidays`, `/api/scheduling/holiday-overrides` | List/edit holidays and configure per-process holiday coverage |
 | `/api/schedules/availability`, `/api/schedules/exceptions` | Manage recurring availability and dated exceptions |
+| `/api/schedules/assignments` | Create or update employee-process assignments (manager-only) |
 | `/api/schedules/weekly-offs`, `/api/schedules/weekly-off-preferences/{employee_id}` | Manage recurring offs and ranked preferences |
 | `/api/leaves`, `/api/leaves/{leave_id}/decision` | Request, list, approve, or reject leave |
 | `/api/comp-offs` | List employee comp-off records or create records as a manager |
+| `POST /api/rosters/generate-alternatives` | Generate and score up to three distinct valid rosters |
+| `POST /api/rosters/{roster_id}/select` | Select and publish a valid roster alternative |
+| `GET /api/rosters`, `/api/rosters/{roster_id}`, `/api/rosters/{roster_id}/coverage` | List versions, inspect entries, and review coverage |
+| `POST /api/rosters/{roster_id}/edits` | Assign, replace, or remove entries in a validated, unpublished draft |
+| `GET /api/rosters/{roster_id}/history` | Inspect version edit and publication audit history |
+| `GET /api/rosters/impacts` | List pending changes affecting published schedules |
+| `POST /api/rosters/{roster_id}/regenerate` | Generate an unpublished, review-required roster for an impact |
+| `POST /api/rosters/{roster_id}/conflicts/scan` | Persist hard conflicts and soft preference warnings with ranked backups |
+| `GET /api/rosters/{roster_id}/conflicts` | Filter conflicts by type, severity, status, or hard/soft classification |
+| `POST /api/rosters/{roster_id}/conflicts/{conflict_id}/resolve` | Revalidate a selected backup into a review-required draft |
+| `GET /api/dashboard?year=YYYY&month=M` | Role-scoped live roster entries, metrics, workload/coverage summaries, and unresolved conflicts |
+
+Roster generation uses hard coverage/capacity constraints and soft fairness objectives. Alternative scores expose weekly-off, working-day, workload, weekend, holiday, shift, preference, and coverage measures. Only feasible rosters can be selected; roster editing, publication, and conflict management are restricted to administrators and operations managers. Manual edits and backup recommendations create separate versions, validate hard constraints, and require manager review before publication. Leave approvals, availability, assignment, weekly-off, holiday, and operating-rule changes create impact recommendations without silently modifying published entries. Regeneration retains the published roster as the continuity reference and creates a review-required draft. Process assignments have effective dates; legacy assignments migrate with a start date of `1900-01-01`.
+
+The dashboard reads published roster entries and stored coverage/conflict data from the same version. Filters accept month, date range, employee, pod, brand, process, search text, and sort order. Administrators and operations managers receive company-wide data; pod leads are scoped to their pod, and employees only see their own roster.
 
 ## Frontend setup
 
