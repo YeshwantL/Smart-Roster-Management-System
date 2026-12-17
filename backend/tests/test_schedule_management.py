@@ -246,6 +246,180 @@ def test_leave_validation_approval_overlap_and_rejected_resubmission(client) -> 
     assert resubmitted.status_code == 201
 
 
+def test_employee_leave_requests_are_self_scoped_and_record_the_creator(client) -> None:
+    employee_headers = _headers(
+        _token(client, "employee01@datastraw.test", "DemoEmployee!234")
+    )
+    employee = client.get("/api/auth/me", headers=employee_headers).json()
+    admin_headers = _headers(_token(client, "admin@datastraw.test", "DemoAdmin!234"))
+    other_employee_id = _employee_id(
+        client, admin_headers, "employee02@datastraw.test"
+    )
+
+    own_request = client.post(
+        "/api/leaves",
+        headers=employee_headers,
+        json={
+            "start_date": "2043-01-01",
+            "end_date": "2043-01-01",
+            "leave_type": "PLANNED",
+            "reason": "Employee self-service",
+            "created_by_employee_id": other_employee_id,
+        },
+    )
+    assert own_request.status_code == 201
+    assert own_request.json()["employee_id"] == employee["id"]
+    assert own_request.json()["created_by_employee_id"] == employee["id"]
+
+    impersonation_attempt = client.post(
+        "/api/leaves",
+        headers=employee_headers,
+        json={
+            "employee_id": other_employee_id,
+            "start_date": "2043-01-02",
+            "end_date": "2043-01-02",
+            "leave_type": "PLANNED",
+        },
+    )
+    assert impersonation_attempt.status_code == 403
+
+
+def test_pod_lead_leave_creation_is_limited_to_their_pod(client) -> None:
+    pod_lead_headers = _headers(
+        _token(client, "lead-01@datastraw.test", "DemoLead!234")
+    )
+    pod_lead = client.get("/api/auth/me", headers=pod_lead_headers).json()
+    manager_headers = _headers(
+        _token(client, "admin@datastraw.test", "DemoAdmin!234")
+    )
+    employees = client.get(
+        "/api/schedules/employees", headers=manager_headers
+    ).json()
+    in_pod_employee = next(
+        employee
+        for employee in employees
+        if employee["pod_id"] == pod_lead["pod_id"]
+        and employee["id"] != pod_lead["id"]
+    )
+    other_pod_employee = next(
+        employee for employee in employees if employee["pod_id"] != pod_lead["pod_id"]
+    )
+
+    created = client.post(
+        "/api/leaves",
+        headers=pod_lead_headers,
+        json={
+            "employee_id": in_pod_employee["id"],
+            "start_date": "2043-02-01",
+            "end_date": "2043-02-01",
+            "leave_type": "PLANNED",
+            "reason": "Pod Lead administrative request",
+            "created_by_employee_id": other_pod_employee["id"],
+        },
+    )
+    assert created.status_code == 201
+    assert created.json()["employee_id"] == in_pod_employee["id"]
+    assert created.json()["created_by_employee_id"] == pod_lead["id"]
+
+    missing_target = client.post(
+        "/api/leaves",
+        headers=pod_lead_headers,
+        json={
+            "start_date": "2043-02-02",
+            "end_date": "2043-02-02",
+            "leave_type": "PLANNED",
+        },
+    )
+    assert missing_target.status_code == 422
+
+    cross_pod_attempt = client.post(
+        "/api/leaves",
+        headers=pod_lead_headers,
+        json={
+            "employee_id": other_pod_employee["id"],
+            "start_date": "2043-02-03",
+            "end_date": "2043-02-03",
+            "leave_type": "PLANNED",
+        },
+    )
+    assert cross_pod_attempt.status_code == 403
+
+
+def test_operations_manager_and_admin_can_create_leave_for_any_employee(client) -> None:
+    admin_headers = _headers(_token(client, "admin@datastraw.test", "DemoAdmin!234"))
+    employee = client.get(
+        "/api/schedules/employees", headers=admin_headers
+    ).json()[0]
+
+    for index, (email, password) in enumerate(
+        [
+            ("operations@datastraw.test", "DemoOps!234"),
+            ("admin@datastraw.test", "DemoAdmin!234"),
+        ]
+    ):
+        actor_headers = _headers(_token(client, email, password))
+        actor = client.get("/api/auth/me", headers=actor_headers).json()
+        created = client.post(
+            "/api/leaves",
+            headers=actor_headers,
+            json={
+                "employee_id": employee["id"],
+                "start_date": f"2043-03-0{index + 1}",
+                "end_date": f"2043-03-0{index + 1}",
+                "leave_type": "PLANNED",
+                "reason": "Organization-wide administrative request",
+                "created_by_employee_id": employee["id"],
+            },
+        )
+        assert created.status_code == 201
+        assert created.json()["employee_id"] == employee["id"]
+        assert created.json()["created_by_employee_id"] == actor["id"]
+
+    missing_target = client.post(
+        "/api/leaves",
+        headers=_headers(_token(client, "operations@datastraw.test", "DemoOps!234")),
+        json={
+            "start_date": "2043-03-03",
+            "end_date": "2043-03-03",
+            "leave_type": "PLANNED",
+        },
+    )
+    assert missing_target.status_code == 422
+
+
+def test_schedule_employee_choices_follow_role_visibility(client) -> None:
+    admin_headers = _headers(_token(client, "admin@datastraw.test", "DemoAdmin!234"))
+    admin_rows = client.get(
+        "/api/schedules/employees", headers=admin_headers
+    ).json()
+    admin_ids = {row["id"] for row in admin_rows}
+    assert len({row["pod_id"] for row in admin_rows}) > 1
+
+    operations_headers = _headers(
+        _token(client, "operations@datastraw.test", "DemoOps!234")
+    )
+    operations_rows = client.get(
+        "/api/schedules/employees", headers=operations_headers
+    ).json()
+    assert {row["id"] for row in operations_rows} == admin_ids
+
+    lead_headers = _headers(_token(client, "lead-01@datastraw.test", "DemoLead!234"))
+    lead = client.get("/api/auth/me", headers=lead_headers).json()
+    lead_rows = client.get("/api/schedules/employees", headers=lead_headers).json()
+    assert lead_rows
+    assert all(row["pod_id"] == lead["pod_id"] for row in lead_rows)
+    assert {row["id"] for row in lead_rows}.issubset(admin_ids)
+
+    employee_headers = _headers(
+        _token(client, "employee01@datastraw.test", "DemoEmployee!234")
+    )
+    employee = client.get("/api/auth/me", headers=employee_headers).json()
+    employee_rows = client.get(
+        "/api/schedules/employees", headers=employee_headers
+    ).json()
+    assert [row["id"] for row in employee_rows] == [employee["id"]]
+
+
 def test_management_roles_and_employee_comp_off_records(client) -> None:
     employee_headers = _headers(
         _token(client, "employee01@datastraw.test", "DemoEmployee!234")

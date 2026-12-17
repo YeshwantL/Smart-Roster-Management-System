@@ -53,6 +53,7 @@ function SchedulingManagement({
   initialPanel: Panel;
 }) {
   const canManage = user.role === "ADMIN" || user.role === "OPERATIONS_MANAGER";
+  const canCreateLeaveOnBehalf = canManage || user.role === "POD_LEAD";
   const canReview = canManage || user.role === "POD_LEAD";
   const [panel, setPanel] = useState<Panel>(initialPanel);
   const [employees, setEmployees] = useState<EmployeeChoice[]>([]);
@@ -237,7 +238,7 @@ function SchedulingManagement({
             <LeavePanel
               token={token}
               user={user}
-              canManage={canManage}
+              canCreateOnBehalf={canCreateLeaveOnBehalf}
               employees={employeeOptions}
               selectedEmployeeId={selectedEmployeeId}
               setSelectedEmployeeId={setSelectedEmployeeId}
@@ -540,7 +541,7 @@ function AvailabilityPanel({
 function LeavePanel({
   token,
   user,
-  canManage,
+  canCreateOnBehalf,
   employees,
   selectedEmployeeId,
   setSelectedEmployeeId,
@@ -550,7 +551,7 @@ function LeavePanel({
 }: {
   token: string;
   user: CurrentUser;
-  canManage: boolean;
+  canCreateOnBehalf: boolean;
   employees: EmployeeChoice[];
   selectedEmployeeId: string;
   setSelectedEmployeeId: (value: string) => void;
@@ -572,7 +573,7 @@ function LeavePanel({
         await apiRequest(token, "/api/leaves", {
           method: "POST",
           body: {
-            employee_id: canManage ? selectedEmployeeId : user.id,
+            employee_id: canCreateOnBehalf ? selectedEmployeeId : user.id,
             start_date: form.get("start_date"),
             end_date: form.get("end_date"),
             leave_type: leaveType,
@@ -581,8 +582,8 @@ function LeavePanel({
           },
         });
       })}>
-        <h2>Request time off</h2>
-        {canManage && <EmployeeSelect employees={employees} value={selectedEmployeeId} onChange={setSelectedEmployeeId} />}
+        <h2>{canCreateOnBehalf ? "Request time off for employee" : "Request time off"}</h2>
+        {canCreateOnBehalf && <EmployeeSelect employees={employees} value={selectedEmployeeId} onChange={setSelectedEmployeeId} />}
         <label>Leave type<select name="leave_type" defaultValue="PLANNED">
           <option value="PLANNED">Planned leave</option>
           <option value="SICK">Sick leave</option>
@@ -604,7 +605,7 @@ function LeavePanel({
         <button className="primary-button" type="submit">Submit request</button>
       </form>
       <div className="management-card">
-        <h2>{canManage ? "Selected employee requests" : "My leave requests"}</h2>
+        <h2>{canCreateOnBehalf ? "Selected employee requests" : "My leave requests"}</h2>
         <LeaveList leaves={ownOrSelectedLeaves} />
       </div>
     </div>

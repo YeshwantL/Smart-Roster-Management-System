@@ -40,6 +40,7 @@ class LeaveResponse(BaseModel):
     leave_type: LeaveType
     status: LeaveStatus
     reason: str
+    created_by_employee_id: UUID | None
     reviewed_by_employee_id: UUID | None
     reviewed_at: datetime | None
     review_comment: str

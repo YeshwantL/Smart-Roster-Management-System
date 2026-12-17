@@ -190,6 +190,14 @@ class Leave(UUIDPrimaryKey, TimestampMixin, Base):
         server_default=LeaveType.PLANNED.value,
     )
     reason: Mapped[str] = mapped_column(String(300), nullable=False, default="")
+    created_by_employee_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey(
+            "employees.id",
+            name="fk_leaves_created_by_employee_id_employees",
+            ondelete="SET NULL",
+        ),
+        index=True,
+    )
     reviewed_by_employee_id: Mapped[UUID | None] = mapped_column(
         ForeignKey(
             "employees.id",
@@ -213,6 +221,9 @@ class Leave(UUIDPrimaryKey, TimestampMixin, Base):
 
     employee: Mapped["Employee"] = relationship(
         back_populates="leaves", foreign_keys=[employee_id]
+    )
+    created_by: Mapped["Employee | None"] = relationship(
+        foreign_keys=[created_by_employee_id]
     )
     reviewed_by: Mapped["Employee | None"] = relationship(
         foreign_keys=[reviewed_by_employee_id]

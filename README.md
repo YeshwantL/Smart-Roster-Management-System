@@ -190,32 +190,38 @@ The UI hides actions outside a role's workflow, and the API independently enforc
 
 | Action | `ADMIN` | `OPERATIONS_MANAGER` | `POD_LEAD` | `EMPLOYEE` |
 | --- | --- | --- | --- | --- |
-| View dashboard and published roster | Company-wide | Company-wide | Own pod | Own published schedule |
-| View employee directory | All active/inactive | All active/inactive | Active employees in own pod | Own profile only through scoped API; directory UI hidden |
+| View own profile | Own profile, read-only | Own profile, read-only | Own profile, read-only | Own profile, read-only |
+| Edit own personal profile | No separate self-edit capability | No separate self-edit capability | No separate self-edit capability | No separate self-edit capability |
+| View own published schedule | Own schedule | Own schedule | Own schedule | Own schedule |
+| View other employees' schedules | Organization-wide | Organization-wide | Own pod | No |
+| View employee directory | All active/inactive | All active/inactive | Active employees in own pod | Directory UI hidden |
 | Add/edit/deactivate employee accounts | Yes | Yes, except administrator accounts | No | No |
-| Manage availability, dated exceptions, weekly offs, and preferences | Any employee | Any employee | Employees in own pod | Own records |
-| Submit leave requests | Any employee | Any employee | Employees in own pod | Own request only |
+| Submit personal availability, preferences, weekly-off changes, or leave | No | No | No | Own account only |
+| Directly administer availability, dated exceptions, weekly offs, and preferences | Any employee, organization-wide | Any employee, organization-wide | Employees in own pod | No |
+| Create an administrative leave request for a selected employee | Any employee, organization-wide; selected employee is recorded separately from creator | Any employee, organization-wide; selected employee is recorded separately from creator | Employees in own pod; selected employee is recorded separately from creator | No |
 | Review/reject leave | All employees except self | All employees except self | Own pod except self | No |
 | Configure process calendars, operating rules, holidays, assignments, and comp-off awards | Yes | Yes | Read-only configuration; can manage employee schedules within own pod | No |
 | Generate, manually edit, scan/resolve conflicts, and select/publish roster | Yes | Yes | No | No |
 | Review a roster approval | Read queue/history; cannot decide | Read queue/history; cannot decide | Approve or request changes for own pod only | No |
 | Export roster data | Company-wide and scoped reports | Company-wide and scoped reports | Own-pod and employee-scoped reports | Own published schedule only |
-| Read/mark notifications | Own notifications | Own notifications | Own notifications | Own notifications |
+| Read/mark notifications | Own notifications only | Own notifications only | Own notifications only | Own notifications only |
 
 Roster publication remains blocked until all required Pod Leads approve. Deactivation is not physical deletion; it preserves roster and leave history. No attendance tracking or shift-swap workflow/API is implemented in this checkout.
 
+Leave requests submitted by an Employee are self-service and can target only that Employee. Pod Leads may create an administrative request for a selected employee in their pod; Operations Managers and Admins may do so for any active employee. The authenticated submitter is persisted as `created_by_employee_id`; clients cannot choose or impersonate the creator. Non-Employee roles must explicitly select the employee target. Existing leave review rules, including no self-review, remain in effect. Historical leave rows have a null creator because their submitter cannot be inferred safely.
+
 ## Production deployment (Render)
 
-Production mode refuses to start unless `DATABASE_URL` is PostgreSQL, `JWT_SECRET_KEY` is at least 32 characters, and every `CORS_ORIGINS` entry uses HTTPS. [render.yaml](./render.yaml) defines the API Docker service, static frontend, PostgreSQL, health check, origin configuration, and migration-before-deploy command. Render runs Alembic migrations before starting the API; it provides TLS for public service URLs. PostgreSQL is the durable store; the app does not depend on local filesystem state or a local SQLite database in production.
+Production mode refuses to start unless `DATABASE_URL` is PostgreSQL, `JWT_SECRET_KEY` is at least 32 characters, and every `CORS_ORIGINS` entry uses HTTPS. [render.yaml](./render.yaml) defines the API Docker service, PostgreSQL, health check, a prompted CORS origin, and migration-before-deploy command. Render runs Alembic migrations before starting the API; it provides TLS for public service URLs. PostgreSQL is the durable store; the app does not depend on local filesystem state or a local SQLite database in production. Deploy the Vite frontend separately to Vercel.
 
-An origin remote is configured, but no Render credentials or service configuration were available, so nothing has been deployed and no live URL is verified. To deploy:
+No live deployment is verified. To deploy:
 
-1. Push the committed repository to a Git provider connected to Render. The Render blueprint is at the project repository root; source folders are `backend\` and `frontend\`.
-2. In Render, create a Blueprint from that repository and select `render.yaml` at the repository root. Review the services before applying it.
-3. Use a paid PostgreSQL plan for production data. Render's free Postgres expires after 30 days; free web instances also sleep when idle. The configured low-cost paid API/database plans are intended for a small demo, not a high-availability deployment. Check current provider pricing and resource limits before provisioning.
-4. Confirm Render's actual service domains match the names in `CORS_ORIGINS` and `VITE_API_BASE_URL`. If a domain differs, change both values to the exact HTTPS origins, redeploy, and confirm the API health check responds successfully.
-5. Add optional SMTP, AI, or Google Sheets secrets in the Render dashboard only if those integrations are required. Never place credentials in the Blueprint or commit them.
-6. Verify migrations, login, a roster-generation/review flow, and CSV/Excel downloads against the deployed URL. Back up PostgreSQL and test restore before real operational use.
+1. Push the intended source branch to GitHub. The Render blueprint is at the repository root; source folders are `backend\` and `frontend\`.
+2. In Render, create a Blueprint from that repository and select `render.yaml`. Review the API and PostgreSQL resource plans and confirm any charges before applying. Enter the exact HTTPS Vercel production origin when prompted for `CORS_ORIGINS`.
+3. Use a durable PostgreSQL plan for production data. Check current provider pricing and resource limits before provisioning; the configured low-cost plans are intended for a small demo, not high availability.
+4. In Vercel, import the same repository with root directory `frontend`, framework preset Vite, build command `npm run build`, and output directory `dist`. Set `VITE_API_BASE_URL` to the actual HTTPS Render API URL and redeploy after setting it.
+5. Add optional `GEMINI_API_KEY`, SMTP, or Google Sheets credentials only in the Render dashboard if those integrations are required. Never put secrets in Vercel `VITE_` variables, the Blueprint, or Git.
+6. Provision the first administrator securely; do not run the development seed command in production. Verify migrations, login, a roster-generation/review flow, and CSV/Excel downloads. Back up PostgreSQL and test restore before real operational use.
 
 For a manual deployment, build the backend with `backend\Dockerfile`, set `APP_ENV=production`, the managed PostgreSQL `DATABASE_URL`, a random `JWT_SECRET_KEY` of at least 32 characters, and exact HTTPS `CORS_ORIGINS`; run `python -m alembic upgrade head` as a release/pre-deploy step. Build the static frontend with `npm install && npm run build` and `VITE_API_BASE_URL=https://<api-host>`. Terminate HTTPS at the hosting provider or a trusted reverse proxy; do not expose the API over plain HTTP.
 

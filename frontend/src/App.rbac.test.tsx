@@ -1,6 +1,11 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { CurrentUser, EmployeeRecord, PodChoice } from "./api";
+import type {
+  CurrentUser,
+  EmployeeChoice,
+  EmployeeRecord,
+  PodChoice,
+} from "./api";
 import App from "./App";
 
 const pod: PodChoice = {
@@ -39,41 +44,63 @@ function mockApi(role: CurrentUser["role"]) {
     pod_id: pod.id,
   };
 
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async (request: RequestInfo | URL) => {
-      const url = new URL(String(request), "http://localhost:8000");
-      if (url.pathname === "/api/auth/login") {
-        return response({ access_token: "test-token", expires_in: 1800 });
-      }
-      if (url.pathname === "/api/auth/me") return response(user);
-      if (url.pathname === "/api/health") return response({ status: "ok" });
-      if (url.pathname === "/api/notifications") {
-        return response({ unread_count: 0, items: [] });
-      }
-      if (url.pathname === "/api/dashboard") {
-        return response({
-          metrics: {},
-          entries: [],
-          workload_by_employee: [],
-          coverage_by_process: [],
-          conflicts: [],
-          filters: { employees: [], pods: [], brands: [], processes: [] },
-        });
-      }
-      if (url.pathname === "/api/employees") return response([employee]);
-      if (url.pathname === "/api/pods") return response([pod]);
-      return response([]);
-    }),
-  );
+  const selfChoice: EmployeeChoice = {
+    id: user.id,
+    full_name: user.full_name,
+    email: user.email,
+    pod_id: user.pod_id,
+    role: user.role,
+  };
+  const teamChoice: EmployeeChoice = {
+    id: "employee-2",
+    full_name: "Selected Employee",
+    email: "selected@example.test",
+    pod_id: pod.id,
+    role: "EMPLOYEE",
+  };
+
+  const fetchMock = vi.fn(async (
+    request: RequestInfo | URL,
+    _init?: RequestInit,
+  ) => {
+    const url = new URL(String(request), "http://localhost:8000");
+    if (url.pathname === "/api/auth/login") {
+      return response({ access_token: "test-token", expires_in: 1800 });
+    }
+    if (url.pathname === "/api/auth/me") return response(user);
+    if (url.pathname === "/api/health") return response({ status: "ok" });
+    if (url.pathname === "/api/notifications") {
+      return response({ unread_count: 0, items: [] });
+    }
+    if (url.pathname === "/api/dashboard") {
+      return response({
+        metrics: {},
+        entries: [],
+        workload_by_employee: [],
+        coverage_by_process: [],
+        conflicts: [],
+        filters: { employees: [], pods: [], brands: [], processes: [] },
+      });
+    }
+    if (url.pathname === "/api/employees") return response([employee]);
+    if (url.pathname === "/api/schedules/employees") {
+      return response(
+        role === "EMPLOYEE" ? [selfChoice] : [selfChoice, teamChoice],
+      );
+    }
+    if (url.pathname === "/api/pods") return response([pod]);
+    return response([]);
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  return fetchMock;
 }
 
 async function signIn(
   role: CurrentUser["role"],
   url = "/",
-): Promise<void> {
+): Promise<ReturnType<typeof mockApi>> {
   window.history.replaceState({}, "", url);
-  mockApi(role);
+  const fetchMock = mockApi(role);
   render(<App />);
   fireEvent.change(screen.getByLabelText("Work email"), {
     target: { value: "test@example.test" },
@@ -83,6 +110,7 @@ async function signIn(
   });
   fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
   await screen.findByRole("heading", { name: "Team dashboard" });
+  return fetchMock;
 }
 
 describe("role-based navigation and employee actions", () => {
@@ -143,5 +171,64 @@ describe("role-based navigation and employee actions", () => {
     ).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Reject" })).toBeNull();
+  });
+
+  it.each(["ADMIN", "OPERATIONS_MANAGER", "POD_LEAD"] as const)(
+    "%s can select an employee and submit an administrative leave request",
+    async (role) => {
+      const fetchMock = await signIn(role);
+      fireEvent.click(screen.getByRole("button", { name: "Time off" }));
+      await screen.findByRole("heading", {
+        name: "Request time off for employee",
+      });
+
+      fireEvent.change(screen.getByLabelText("Employee"), {
+        target: { value: "employee-2" },
+      });
+      fireEvent.change(screen.getByLabelText("From"), {
+        target: { value: "2045-01-10" },
+      });
+      fireEvent.change(screen.getByLabelText("To"), {
+        target: { value: "2045-01-10" },
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Submit request" }));
+      await screen.findByText("Changes saved.");
+
+      const request = fetchMock.mock.calls.find(([input, init]) => (
+        new URL(String(input), "http://localhost:8000").pathname === "/api/leaves"
+        && init?.method === "POST"
+      ));
+      expect(request).toBeTruthy();
+      expect(JSON.parse(String(request?.[1]?.body))).toMatchObject({
+        employee_id: "employee-2",
+      });
+      expect(JSON.parse(String(request?.[1]?.body))).not.toHaveProperty(
+        "created_by_employee_id",
+      );
+    },
+  );
+
+  it("keeps employee leave requests bound to the signed-in employee", async () => {
+    const fetchMock = await signIn("EMPLOYEE");
+    fireEvent.click(screen.getByRole("button", { name: "Time off" }));
+    await screen.findByRole("heading", { name: "Request time off" });
+    expect(screen.queryByLabelText("Employee")).toBeNull();
+
+    fireEvent.change(screen.getByLabelText("From"), {
+      target: { value: "2045-01-11" },
+    });
+    fireEvent.change(screen.getByLabelText("To"), {
+      target: { value: "2045-01-11" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Submit request" }));
+    await screen.findByText("Changes saved.");
+
+    const request = fetchMock.mock.calls.find(([input, init]) => (
+      new URL(String(input), "http://localhost:8000").pathname === "/api/leaves"
+      && init?.method === "POST"
+    ));
+    expect(JSON.parse(String(request?.[1]?.body))).toMatchObject({
+      employee_id: "employee-1",
+    });
   });
 });

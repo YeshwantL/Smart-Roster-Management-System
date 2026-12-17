@@ -139,6 +139,7 @@ export interface LeaveRequest {
   leave_type: LeaveType;
   status: LeaveStatus;
   reason: string;
+  created_by_employee_id: string | null;
   reviewed_by_employee_id: string | null;
   reviewed_at: string | null;
   review_comment: string;

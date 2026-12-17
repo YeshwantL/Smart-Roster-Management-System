@@ -55,6 +55,7 @@ def _leave_response(leave: Leave) -> LeaveResponse:
         leave_type=leave.leave_type,
         status=leave.status,
         reason=leave.reason,
+        created_by_employee_id=leave.created_by_employee_id,
         reviewed_by_employee_id=leave.reviewed_by_employee_id,
         reviewed_at=leave.reviewed_at,
         review_comment=leave.review_comment,
@@ -95,7 +96,21 @@ def request_leave(
     db: Session = Depends(get_db),
     current_user: Employee = Depends(get_current_user),
 ) -> LeaveResponse:
-    employee_id = payload.employee_id or current_user.id
+    if current_user.role == EmployeeRole.EMPLOYEE:
+        if payload.employee_id is not None and payload.employee_id != current_user.id:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Employees can only request leave for themselves",
+            )
+        employee_id = current_user.id
+    else:
+        if payload.employee_id is None:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="Select an employee for an administrative leave request",
+            )
+        employee_id = payload.employee_id
+
     employee = require_active_employee(db, employee_id)
     require_employee_access(current_user, employee)
     ensure_leave_no_overlap(db, employee_id, payload.start_date, payload.end_date)
@@ -130,6 +145,7 @@ def request_leave(
 
     leave = Leave(
         employee_id=employee_id,
+        created_by_employee_id=current_user.id,
         start_date=payload.start_date,
         end_date=payload.end_date,
         leave_type=payload.leave_type,
