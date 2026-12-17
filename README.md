@@ -214,11 +214,11 @@ Leave requests submitted by an Employee are self-service and can target only tha
 
 Production mode refuses to start unless `DATABASE_URL` is PostgreSQL, `JWT_SECRET_KEY` is at least 32 characters, and every `CORS_ORIGINS` entry uses HTTPS. [render.yaml](./render.yaml) defines the API Docker service, PostgreSQL, health check, a prompted CORS origin, and migration-before-deploy command. Render runs Alembic migrations before starting the API; it provides TLS for public service URLs. PostgreSQL is the durable store; the app does not depend on local filesystem state or a local SQLite database in production. Deploy the Vite frontend separately to Vercel.
 
-No live deployment is verified. To deploy:
+No live deployment is verified. The current Render Blueprint uses free API and PostgreSQL instances for a temporary demo. Render free web services sleep after 15 minutes without traffic, and free PostgreSQL expires after 30 days; after its grace period the database and data are deleted. Do not use this configuration for real or durable roster data. Migrations run at API startup because Render pre-deploy commands require a paid service. To deploy:
 
 1. Push the intended source branch to GitHub. The Render blueprint is at the repository root; source folders are `backend\` and `frontend\`.
-2. In Render, create a Blueprint from that repository and select `render.yaml`. Review the API and PostgreSQL resource plans and confirm any charges before applying. Enter the exact HTTPS Vercel production origin when prompted for `CORS_ORIGINS`.
-3. Use a durable PostgreSQL plan for production data. Check current provider pricing and resource limits before provisioning; the configured low-cost plans are intended for a small demo, not high availability.
+2. In Render, create a Blueprint from that repository and select `render.yaml`. The API and PostgreSQL services are configured as free temporary-demo resources. Enter the exact HTTPS Vercel production origin when prompted for `CORS_ORIGINS`.
+3. Before putting real or durable roster data online, move to a paid PostgreSQL plan and a paid API plan, then restore a tested backup. Check current provider pricing and resource limits before upgrading.
 4. In Vercel, import the same repository with root directory `frontend`, framework preset Vite, build command `npm run build`, and output directory `dist`. Set `VITE_API_BASE_URL` to the actual HTTPS Render API URL and redeploy after setting it.
 5. Add optional `GEMINI_API_KEY`, SMTP, or Google Sheets credentials only in the Render dashboard if those integrations are required. Never put secrets in Vercel `VITE_` variables, the Blueprint, or Git.
 6. Provision the first administrator securely; do not run the development seed command in production. Verify migrations, login, a roster-generation/review flow, and CSV/Excel downloads. Back up PostgreSQL and test restore before real operational use.

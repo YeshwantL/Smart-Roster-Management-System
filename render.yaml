@@ -5,9 +5,10 @@ services:
     rootDir: backend
     dockerfilePath: ./Dockerfile
     dockerContext: .
-    plan: 0.5c-512mb
+    plan: free
+    dockerCommand: >-
+      /bin/sh -c "python -m alembic upgrade head && exec uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-10000}"
     healthCheckPath: /api/health
-    preDeployCommand: python -m alembic upgrade head
     envVars:
       - key: APP_ENV
         value: production
@@ -22,6 +23,6 @@ services:
 
 databases:
   - name: datastraw-smart-roster-db
-    plan: 0.5c-1g
+    plan: free
     databaseName: datastraw
     ipAllowList: []
