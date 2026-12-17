@@ -21,7 +21,10 @@ settings = get_settings()
 app = FastAPI(title="DataStraw Smart Roster API", version="0.1.0")
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=list(settings.cors_origins),
+    allow_origins=[
+        "http://localhost:5173",
+        "https://smart-roster-management-system-azure.vercel.app",
+    ],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
