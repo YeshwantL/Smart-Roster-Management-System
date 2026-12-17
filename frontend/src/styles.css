@@ -388,8 +388,8 @@ h1 span { color: #e7ae54; font-size: 20px; }
 .dashboard-metric-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
 .dashboard-metric-card { display: grid; min-height: 85px; align-content: space-between; gap: 9px; padding: 13px; border: 1px solid #eaede9; border-radius: 9px; background: #fff; }
 .dashboard-metric-card > strong { color: #303b33; font-size: 22px; font-weight: 670; }
-.dashboard-metric-action { width: 100%; color: inherit; font: inherit; text-align: left; cursor: pointer; transition: border-color .15s, box-shadow .15s; }
-.dashboard-metric-action:hover { border-color: #b8d5c0; box-shadow: 0 3px 12px #2948310c; }
+.dashboard-metric-action { width: 100%; color: inherit; font: inherit; text-align: left; cursor: pointer; transition: border-color .15s, box-shadow .15s, transform .15s; }
+.dashboard-metric-action:hover { border-color: #b8d5c0; box-shadow: 0 3px 12px #2948310c; transform: translateY(-1px); }
 .dashboard-metric-action:focus-visible { outline: 3px solid #4eaa7540; outline-offset: 2px; }
 .dashboard-charts-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
 .dashboard-chart-panel { min-height: 285px; padding: 17px; }

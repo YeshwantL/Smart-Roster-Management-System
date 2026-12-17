@@ -20,9 +20,16 @@ type Props = {
   token: string;
   user: CurrentUser;
   mode: "overview" | "views";
+  initialView?: ViewKind;
   onOpenRosterViews: () => void;
   onOpenConflicts: () => void;
   onOpenEmployees: () => void;
+  onOpenBrands: () => void;
+  onOpenProcesses: () => void;
+  onOpenCoverage: () => void;
+  onOpenLeaves: () => void;
+  onOpenWeeklyOffs: () => void;
+  onOpenApprovals: () => void;
 };
 
 const viewLabels: Record<ViewKind, string> = {
@@ -54,9 +61,16 @@ function DashboardViews({
   token,
   user,
   mode,
+  initialView,
   onOpenRosterViews,
   onOpenConflicts,
   onOpenEmployees,
+  onOpenBrands,
+  onOpenProcesses,
+  onOpenCoverage,
+  onOpenLeaves,
+  onOpenWeeklyOffs,
+  onOpenApprovals,
 }: Props) {
   const today = new Date();
   const [year, setYear] = useState(today.getFullYear());
@@ -65,7 +79,7 @@ function DashboardViews({
   const [dateFrom, setDateFrom] = useState(initialBounds.start);
   const [dateTo, setDateTo] = useState(initialBounds.end);
   const [view, setView] = useState<ViewKind>(
-    user.role === "EMPLOYEE" ? "employee" : user.role === "POD_LEAD" ? "pod" : "company",
+    initialView ?? (user.role === "EMPLOYEE" ? "employee" : user.role === "POD_LEAD" ? "pod" : "company"),
   );
   const [employeeId, setEmployeeId] = useState("");
   const [podId, setPodId] = useState("");
@@ -92,6 +106,12 @@ function DashboardViews({
     const timer = window.setTimeout(() => setSearch(searchText.trim()), 250);
     return () => window.clearTimeout(timer);
   }, [searchText]);
+
+  useEffect(() => {
+    if (initialView && availableViews.includes(initialView)) {
+      setView(initialView);
+    }
+  }, [availableViews, initialView]);
 
   useEffect(() => {
     if (!availableViews.includes(view)) setView(availableViews[0]);
@@ -198,14 +218,14 @@ function DashboardViews({
 
   const metrics = data?.metrics;
   const metricCards = [
-    { label: user.role === "EMPLOYEE" ? "My roster" : "Total employees", value: metrics?.total_employees ?? 0, icon: "♙", color: "green" },
-    { label: "Active brands", value: metrics?.active_brands ?? 0, icon: "◇", color: "lilac" },
-    { label: "Active processes", value: metrics?.active_processes ?? 0, icon: "▤", color: "amber" },
-    { label: "Staffing coverage", value: `${metrics?.staffing_coverage_percent ?? 0}%`, icon: "%", color: "green" },
-    { label: "Unresolved conflicts", value: metrics?.unresolved_conflicts ?? 0, icon: "⚑", color: "pink" },
-    { label: "Employees on leave", value: metrics?.employees_on_leave ?? 0, icon: "◷", color: "lilac" },
-    { label: "Upcoming weekly offs", value: metrics?.upcoming_weekly_offs ?? 0, icon: "◌", color: "amber" },
-    { label: user.role === "EMPLOYEE" ? "Pending requests" : "Pending approvals", value: metrics?.pending_approvals ?? 0, icon: "✓", color: "pink" },
+    { label: user.role === "EMPLOYEE" ? "My roster" : "Total employees", value: metrics?.total_employees ?? 0, icon: "♙", color: "green", onClick: onOpenEmployees },
+    { label: "Active brands", value: metrics?.active_brands ?? 0, icon: "◇", color: "lilac", onClick: onOpenBrands },
+    { label: "Active processes", value: metrics?.active_processes ?? 0, icon: "▤", color: "amber", onClick: onOpenProcesses },
+    { label: "Staffing coverage", value: `${metrics?.staffing_coverage_percent ?? 0}%`, icon: "%", color: "green", onClick: onOpenCoverage },
+    { label: "Unresolved conflicts", value: metrics?.unresolved_conflicts ?? 0, icon: "⚑", color: "pink", onClick: onOpenConflicts },
+    { label: "Employees on leave", value: metrics?.employees_on_leave ?? 0, icon: "◷", color: "lilac", onClick: onOpenLeaves },
+    { label: "Upcoming weekly offs", value: metrics?.upcoming_weekly_offs ?? 0, icon: "◌", color: "amber", onClick: onOpenWeeklyOffs },
+    { label: user.role === "EMPLOYEE" ? "Pending requests" : "Pending approvals", value: metrics?.pending_approvals ?? 0, icon: "✓", color: "pink", onClick: onOpenApprovals },
   ];
 
   const calendarDays = [
@@ -359,23 +379,16 @@ function DashboardViews({
 
       <section className="dashboard-metric-grid" aria-label="Roster metrics">
         {metricCards.map((card) => (
-          card.label === "Total employees" ? (
-            <button
-              className="dashboard-metric-card dashboard-metric-action"
-              type="button"
-              key={card.label}
-              onClick={onOpenEmployees}
-              aria-label={`View employees, ${isLoading ? "loading" : card.value}`}
-            >
-              <span className="metric-heading"><span>{card.label}</span><span className={`metric-icon ${card.color}`}>{card.icon}</span></span>
-              <strong>{isLoading ? "—" : card.value}</strong>
-            </button>
-          ) : (
-            <article className="dashboard-metric-card" key={card.label}>
-              <div className="metric-heading"><span>{card.label}</span><span className={`metric-icon ${card.color}`}>{card.icon}</span></div>
-              <strong>{isLoading ? "—" : card.value}</strong>
-            </article>
-          )
+          <button
+            className="dashboard-metric-card dashboard-metric-action"
+            type="button"
+            key={card.label}
+            onClick={card.onClick}
+            aria-label={`${card.label}, ${isLoading ? "loading" : card.value}`}
+          >
+            <span className="metric-heading"><span>{card.label}</span><span className={`metric-icon ${card.color}`}>{card.icon}</span></span>
+            <strong>{isLoading ? "—" : card.value}</strong>
+          </button>
         ))}
       </section>
 

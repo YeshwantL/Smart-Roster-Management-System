@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { getCurrentUser, login, type CurrentUser } from "./api";
+import { getCurrentUser, login, type CurrentUser, type DashboardView } from "./api";
 import DashboardViews from "./DashboardViews";
 import EmployeeManagement from "./EmployeeManagement";
 import NotificationPanel from "./NotificationPanel";
@@ -11,6 +11,16 @@ import SchedulingManagement from "./SchedulingManagement";
 type HealthStatus = "checking" | "online" | "offline";
 type ThemeMode = "light" | "dark";
 type DashboardPage = "overview" | "roster-views" | "calendars" | "availability" | "leave" | "approvals" | "rosters" | "conflicts" | "employees";
+type SchedulePanel =
+  | "calendars"
+  | "availability"
+  | "leave"
+  | "approvals"
+  | "weekly-offs"
+  | "holidays"
+  | "operating-rules"
+  | "assignments"
+  | "organization";
 type DashboardProps = {
   token: string;
   user: CurrentUser;
@@ -174,11 +184,26 @@ function LoginPage({
 function Dashboard({ token, user, theme, onToggleTheme, onLogout }: DashboardProps) {
   const [health, setHealth] = useState<HealthStatus>("checking");
   const [activePage, setActivePage] = useState<DashboardPage>("overview");
+  const [schedulePanel, setSchedulePanel] = useState<SchedulePanel>("calendars");
+  const [panelRequestKey, setPanelRequestKey] = useState(0);
+  const [rosterView, setRosterView] = useState<DashboardView | undefined>(undefined);
   const canGenerateRoster = user.role === "ADMIN" || user.role === "OPERATIONS_MANAGER";
   const availableNavigation = navigation.filter((item) => (
     (canGenerateRoster || (item.page !== "rosters" && item.page !== "conflicts"))
     && (user.role !== "EMPLOYEE" || item.page !== "employees")
   ));
+  const openPage = (page: DashboardPage, panel?: SchedulePanel, view?: DashboardView) => {
+    setActivePage(page);
+    if (panel) {
+      setSchedulePanel(panel);
+      setPanelRequestKey((count) => count + 1);
+    } else if (page === "calendars" || page === "availability" || page === "leave" || page === "approvals") {
+      setSchedulePanel(page);
+      setPanelRequestKey((count) => count + 1);
+    }
+    if (view) setRosterView(view);
+    else if (page === "roster-views") setRosterView(undefined);
+  };
   const apiBaseUrl = import.meta.env.VITE_API_BASE_URL ?? "http://localhost:8000";
   const initials = user.full_name
     .split(" ")
@@ -225,7 +250,7 @@ function Dashboard({ token, user, theme, onToggleTheme, onLogout }: DashboardPro
             <button
               className={`nav-item${activePage === item.page ? " active" : ""}`}
               type="button"
-              onClick={() => setActivePage(item.page)}
+              onClick={() => openPage(item.page)}
               key={item.label}
             >
               <span className="nav-icon" aria-hidden="true">{item.icon}</span>
@@ -280,18 +305,51 @@ function Dashboard({ token, user, theme, onToggleTheme, onLogout }: DashboardPro
               token={token}
               user={user}
               mode="overview"
-              onOpenRosterViews={() => setActivePage("roster-views")}
-              onOpenConflicts={() => setActivePage("conflicts")}
-              onOpenEmployees={() => setActivePage("employees")}
+              onOpenRosterViews={() => openPage("roster-views")}
+              onOpenConflicts={() => openPage(canGenerateRoster ? "conflicts" : "roster-views")}
+              onOpenEmployees={() => openPage(user.role === "EMPLOYEE" ? "roster-views" : "employees")}
+              onOpenBrands={() => (
+                canGenerateRoster
+                  ? openPage("calendars", "organization")
+                  : openPage("roster-views", undefined, user.role === "POD_LEAD" ? "brand" : "employee")
+              )}
+              onOpenProcesses={() => (
+                user.role === "EMPLOYEE"
+                  ? openPage("roster-views", undefined, "employee")
+                  : openPage("calendars", "operating-rules")
+              )}
+              onOpenCoverage={() => openPage("roster-views", undefined, user.role === "EMPLOYEE" ? "employee" : "process")}
+              onOpenLeaves={() => openPage("leave", "leave")}
+              onOpenWeeklyOffs={() => openPage("availability", "weekly-offs")}
+              onOpenApprovals={() => (
+                user.role === "EMPLOYEE" ? openPage("leave", "leave") : openPage("approvals", "approvals")
+              )}
             />
           ) : activePage === "roster-views" ? (
             <DashboardViews
               token={token}
               user={user}
               mode="views"
-              onOpenRosterViews={() => setActivePage("roster-views")}
-              onOpenConflicts={() => setActivePage("conflicts")}
-              onOpenEmployees={() => setActivePage("employees")}
+              initialView={rosterView}
+              onOpenRosterViews={() => openPage("roster-views")}
+              onOpenConflicts={() => openPage(canGenerateRoster ? "conflicts" : "roster-views")}
+              onOpenEmployees={() => openPage(user.role === "EMPLOYEE" ? "roster-views" : "employees")}
+              onOpenBrands={() => (
+                canGenerateRoster
+                  ? openPage("calendars", "organization")
+                  : openPage("roster-views", undefined, user.role === "POD_LEAD" ? "brand" : "employee")
+              )}
+              onOpenProcesses={() => (
+                user.role === "EMPLOYEE"
+                  ? openPage("roster-views", undefined, "employee")
+                  : openPage("calendars", "operating-rules")
+              )}
+              onOpenCoverage={() => openPage("roster-views", undefined, user.role === "EMPLOYEE" ? "employee" : "process")}
+              onOpenLeaves={() => openPage("leave", "leave")}
+              onOpenWeeklyOffs={() => openPage("availability", "weekly-offs")}
+              onOpenApprovals={() => (
+                user.role === "EMPLOYEE" ? openPage("leave", "leave") : openPage("approvals", "approvals")
+              )}
             />
           ) : activePage === "employees" ? (
             <EmployeeManagement token={token} user={user} />
@@ -308,19 +366,15 @@ function Dashboard({ token, user, theme, onToggleTheme, onLogout }: DashboardPro
                 token={token}
                 user={user}
                 initialPanel="approvals"
+                panelRequestKey={panelRequestKey}
               />
             </>
           ) : (
             <SchedulingManagement
               token={token}
               user={user}
-              initialPanel={
-                activePage === "availability"
-                  ? "availability"
-                  : activePage === "leave"
-                    ? "leave"
-                    : "calendars"
-              }
+              initialPanel={schedulePanel}
+              panelRequestKey={panelRequestKey}
             />
           )}
         </div>

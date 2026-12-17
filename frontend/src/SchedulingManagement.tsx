@@ -54,10 +54,12 @@ function SchedulingManagement({
   token,
   user,
   initialPanel,
+  panelRequestKey = 0,
 }: {
   token: string;
   user: CurrentUser;
   initialPanel: Panel;
+  panelRequestKey?: number;
 }) {
   const canManage = user.role === "ADMIN" || user.role === "OPERATIONS_MANAGER";
   const canCreateLeaveOnBehalf = canManage || user.role === "POD_LEAD";
@@ -85,7 +87,7 @@ function SchedulingManagement({
 
   useEffect(() => {
     setPanel(initialPanel);
-  }, [initialPanel]);
+  }, [initialPanel, panelRequestKey]);
 
   const loadReferenceData = useCallback(async () => {
     setIsLoading(true);

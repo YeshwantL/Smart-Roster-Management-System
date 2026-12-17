@@ -272,4 +272,35 @@ describe("role-based navigation and employee actions", () => {
     expect(screen.getByRole("tab", { name: "Assignments" })).toBeTruthy();
     expect(screen.queryByRole("tab", { name: "Brands & Pods" })).toBeNull();
   });
+
+  it("navigates from dashboard metric cards to their respective pages", async () => {
+    await signIn("OPERATIONS_MANAGER");
+
+    fireEvent.click(screen.getByRole("button", { name: /Active brands/ }));
+    await screen.findByRole("heading", { name: "Add brand" });
+
+    fireEvent.click(screen.getByRole("button", { name: "Overview" }));
+    fireEvent.click(screen.getByRole("button", { name: /Active processes/ }));
+    await screen.findByRole("heading", { name: "Operating shifts" });
+
+    fireEvent.click(screen.getByRole("button", { name: "Overview" }));
+    fireEvent.click(screen.getByRole("button", { name: /Upcoming weekly offs/ }));
+    await screen.findByRole("heading", { name: "Assigned days off & preferences" });
+
+    fireEvent.click(screen.getByRole("button", { name: "Overview" }));
+    fireEvent.click(screen.getByRole("button", { name: /Employees on leave/ }));
+    await screen.findByRole("heading", { name: "Request time off for employee" });
+
+    fireEvent.click(screen.getByRole("button", { name: "Overview" }));
+    fireEvent.click(screen.getByRole("button", { name: /Unresolved conflicts/ }));
+    await screen.findByRole("heading", { name: /Conflict/i });
+
+    fireEvent.click(screen.getByRole("button", { name: "Overview" }));
+    fireEvent.click(screen.getByRole("button", { name: /Staffing coverage/ }));
+    await screen.findByRole("heading", { name: "Process-wise" });
+
+    fireEvent.click(screen.getByRole("button", { name: "Overview" }));
+    fireEvent.click(screen.getByRole("button", { name: /Pending approvals/ }));
+    await screen.findByRole("heading", { name: "Roster approvals" });
+  });
 });
