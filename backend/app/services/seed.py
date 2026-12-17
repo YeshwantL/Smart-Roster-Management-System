@@ -70,11 +70,46 @@ STAFF_NAMES = (
 )
 
 PROCESS_HOURS = (
-    (time(8, 0), time(20, 0)),
-    (time(9, 0), time(17, 0)),
-    (time(7, 0), time(19, 0)),
-    (time(9, 0), time(18, 0)),
+    (time(9, 0), time(12, 0)),
+    (time(13, 0), time(15, 0)),
+    (time(15, 0), time(17, 0)),
+    (time(17, 0), time(18, 0)),
 )
+
+MULTI_BRAND_RULES: dict[tuple[str, str], tuple[time, time, int, int]] = {
+    ("JUNIPER", "SUPPORT"): (time(8, 0), time(13, 0), 2, 4),
+    ("JUNIPER", "CLAIMS"): (time(13, 0), time(17, 0), 1, 3),
+    ("JUNIPER", "ORDERS"): (time(13, 0), time(17, 0), 1, 3),
+    ("JUNIPER", "QUALITY"): (time(17, 0), time(19, 0), 1, 3),
+    ("HARBOR", "SUPPORT"): (time(9, 0), time(13, 0), 1, 3),
+    ("HARBOR", "CLAIMS"): (time(13, 0), time(17, 0), 1, 3),
+    ("HARBOR", "ORDERS"): (time(13, 0), time(17, 0), 1, 3),
+    ("HARBOR", "QUALITY"): (time(9, 0), time(12, 0), 1, 3),
+}
+
+MULTI_BRAND_STAFFING: dict[tuple[str, str], tuple[str, ...]] = {
+    ("JUNIPER", "SUPPORT"): (
+        "employee01@datastraw.test",
+        "employee02@datastraw.test",
+        "employee03@datastraw.test",
+    ),
+    ("JUNIPER", "CLAIMS"): ("employee02@datastraw.test",),
+    ("JUNIPER", "ORDERS"): ("employee03@datastraw.test",),
+    ("JUNIPER", "QUALITY"): (
+        "employee01@datastraw.test",
+        "employee120@datastraw.test",
+    ),
+    ("HARBOR", "SUPPORT"): (
+        "employee04@datastraw.test",
+        "employee05@datastraw.test",
+    ),
+    ("HARBOR", "CLAIMS"): ("employee05@datastraw.test",),
+    ("HARBOR", "ORDERS"): ("employee04@datastraw.test",),
+    ("HARBOR", "QUALITY"): (
+        "employee06@datastraw.test",
+        "employee120@datastraw.test",
+    ),
+}
 
 PASSWORDS = {
     "admin": "DemoAdmin!234",
@@ -84,7 +119,9 @@ PASSWORDS = {
 }
 STAFF_COUNT = 120
 SUNDAY_WORKER_EMAILS = {
-    f"employee{index:02d}@datastraw.test" for index in (*range(1, 4), *range(19, 22))
+    "employee01@datastraw.test",
+    "employee02@datastraw.test",
+    "employee07@datastraw.test",
 }
 
 
@@ -200,52 +237,71 @@ def seed_data(db: Session) -> dict[str, int]:
                 process_by_key[key] = process
     db.flush()
 
+    staff_emails = [
+        f"employee{index + 1:02d}@datastraw.test"
+        for index in range(STAFF_COUNT)
+    ]
+    target_assignments: dict[UUID, tuple[Employee, Process]] = {}
+    for brand_index, (brand_code, _) in enumerate(BRANDS):
+        brand = brand_by_code[brand_code]
+        for process_index, (process_code, _, _) in enumerate(PROCESSES):
+            process = process_by_key[(brand.id, process_code)]
+            if (brand_code, process_code) in MULTI_BRAND_STAFFING:
+                assigned_staff = MULTI_BRAND_STAFFING[(brand_code, process_code)]
+            else:
+                assigned_staff = (staff_emails[4 + brand_index],)
+            for email in assigned_staff:
+                assignment_id = stable_id(
+                    "assignment", f"{email}:{brand_code}:{process_code}"
+                )
+                target_assignments[assignment_id] = (
+                    employee_by_email[email],
+                    process,
+                )
+
+    all_legacy_seeded_assignment_ids = {
+        stable_id("assignment", f"{email}:{brand_code}:{process_code}")
+        for email in staff_emails
+        for brand_code, _ in BRANDS
+        for process_code, _, _ in PROCESSES
+    }
+    for assignment in list(db.scalars(select(EmployeeAssignment)).all()):
+        if (
+            assignment.id in all_legacy_seeded_assignment_ids
+            and assignment.id not in target_assignments
+        ):
+            db.delete(assignment)
+    db.flush()
+
     existing_assignments = set(
         db.execute(
             select(EmployeeAssignment.employee_id, EmployeeAssignment.process_id)
         ).all()
     )
-    staff_emails = [
-        f"employee{index + 1:02d}@datastraw.test"
-        for index in range(STAFF_COUNT)
-    ]
+    for assignment_id, (employee, process) in target_assignments.items():
+        assignment_key = (employee.id, process.id)
+        if assignment_key not in existing_assignments:
+            db.add(
+                EmployeeAssignment(
+                    id=assignment_id,
+                    employee=employee,
+                    process=process,
+                )
+            )
+            existing_assignments.add(assignment_key)
+
     for brand_index, (brand_code, _) in enumerate(BRANDS):
         brand = brand_by_code[brand_code]
         for process_index, (process_code, _, _) in enumerate(PROCESSES):
             process = process_by_key[(brand.id, process_code)]
-            task_index = brand_index * len(PROCESSES) + process_index
-            if task_index == 0:
-                assigned_staff = staff_emails[:3]
-            elif task_index == 3:
-                assigned_staff = [staff_emails[9]]
+            if (brand_code, process_code) in MULTI_BRAND_RULES:
+                start_time, end_time, min_staff, max_staff = MULTI_BRAND_RULES[
+                    (brand_code, process_code)
+                ]
             else:
-                first_staff = 3 + (task_index - 1) * 3
-                if task_index > 3:
-                    first_staff -= 2
-                assigned_staff = staff_emails[first_staff : first_staff + 3]
-            for email in assigned_staff:
-                employee = employee_by_email[email]
-                assignment_key = (employee.id, process.id)
-                if assignment_key not in existing_assignments:
-                    db.add(
-                        EmployeeAssignment(
-                            id=stable_id(
-                                "assignment", f"{email}:{brand_code}:{process_code}"
-                            ),
-                            employee=employee,
-                            process=process,
-                        )
-                    )
-                    existing_assignments.add(assignment_key)
-
-            start_time, end_time = PROCESS_HOURS[process_index]
-            min_staff = (
-                1
-                if task_index in (0, 3)
-                else 2
-                if (brand_index, process_index) == (1, 2)
-                else min(3, 2 + (brand_index % 2) + (process_index % 2))
-            )
+                start_time, end_time = PROCESS_HOURS[process_index]
+                min_staff = 1
+                max_staff = 2
             existing_rules = {
                 rule.day_of_week: rule
                 for rule in db.scalars(
@@ -262,7 +318,7 @@ def seed_data(db: Session) -> dict[str, int]:
                     f"{brand_code}:{process_code}:{weekday}:DAY",
                 ):
                     existing_rule.min_staff = min_staff
-                    existing_rule.max_staff = min_staff + 4
+                    existing_rule.max_staff = max_staff
                     existing_rule.start_time = start_time
                     existing_rule.end_time = end_time
                     existing_rule.is_active = True
@@ -279,18 +335,18 @@ def seed_data(db: Session) -> dict[str, int]:
                             start_time=start_time,
                             end_time=end_time,
                             min_staff=min_staff,
-                            max_staff=min_staff + 4,
+                            max_staff=max_staff,
                             effective_from=date(2026, 1, 1),
                         )
                     )
 
             sunday_rule = existing_rules.get(6)
-            if (brand_index, process_index) in ((0, 0), (1, 2)):
+            if (brand_index, process_index) in ((0, 0), (2, 0)):
                 if sunday_rule is not None and sunday_rule.id == stable_id(
                     "operating-rule", f"{brand_code}:{process_code}:6:DAY"
                 ):
                     sunday_rule.min_staff = 1
-                    sunday_rule.max_staff = 3
+                    sunday_rule.max_staff = 2
                     sunday_rule.start_time = start_time
                     sunday_rule.end_time = end_time
                     sunday_rule.is_active = True
@@ -307,27 +363,14 @@ def seed_data(db: Session) -> dict[str, int]:
                             start_time=start_time,
                             end_time=end_time,
                             min_staff=1,
-                            max_staff=3,
+                            max_staff=2,
                             effective_from=date(2026, 1, 1),
                         )
                     )
-
-    cross_brand_employee = employee_by_email["employee120@datastraw.test"]
-    cross_brand_process = process_by_key[
-        (brand_by_code["JUNIPER"].id, "QUALITY")
-    ]
-    cross_brand_key = (cross_brand_employee.id, cross_brand_process.id)
-    if cross_brand_key not in existing_assignments:
-        db.add(
-            EmployeeAssignment(
-                id=stable_id(
-                    "assignment", "employee120@datastraw.test:JUNIPER:QUALITY"
-                ),
-                employee=cross_brand_employee,
-                process=cross_brand_process,
-            )
-        )
-        existing_assignments.add(cross_brand_key)
+            elif sunday_rule is not None and sunday_rule.id == stable_id(
+                "operating-rule", f"{brand_code}:{process_code}:6:DAY"
+            ):
+                db.delete(sunday_rule)
 
     existing_calendars = {
         (calendar.process_id, calendar.effective_from): calendar
@@ -385,9 +428,9 @@ def seed_data(db: Session) -> dict[str, int]:
                 existing_availability[key].start_time = time(7, 0)
                 existing_availability[key].end_time = time(20, 0)
 
+        sunday_avail_key = (employee.id, 6)
         if email in SUNDAY_WORKER_EMAILS:
-            key = (employee.id, 6)
-            if key not in existing_availability:
+            if sunday_avail_key not in existing_availability:
                 db.add(
                     EmployeeAvailability(
                         id=stable_id("availability", f"{email}:6"),
@@ -398,6 +441,12 @@ def seed_data(db: Session) -> dict[str, int]:
                         is_available=True,
                     )
                 )
+        elif (
+            sunday_avail_key in existing_availability
+            and existing_availability[sunday_avail_key].id
+            == stable_id("availability", f"{email}:6")
+        ):
+            db.delete(existing_availability[sunday_avail_key])
 
     existing_preferences = set(
         db.execute(
@@ -438,12 +487,11 @@ def seed_data(db: Session) -> dict[str, int]:
         sunday_key = (employee.id, 6, date(2026, 1, 1))
         existing_sunday_off = existing_weekly_offs.get(sunday_key)
         if (
-            email in SUNDAY_WORKER_EMAILS
-            and existing_sunday_off is not None
+            existing_sunday_off is not None
             and existing_sunday_off.id
             == stable_id("employee-weekly-off", f"{email}:6:2026")
         ):
-            existing_sunday_off.is_active = False
+            existing_sunday_off.is_active = email not in SUNDAY_WORKER_EMAILS
         for weekday in week_off_days:
             key = (employee.id, weekday, date(2026, 1, 1))
             if key not in existing_weekly_offs:

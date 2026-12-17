@@ -761,3 +761,144 @@ def test_leave_review_is_not_available_to_employees_or_other_pods(client) -> Non
     )
     assert operations_decision.status_code == 200
     assert operations_decision.json()["status"] == "APPROVED"
+
+
+def test_assignment_crud_and_dynamic_org_creation_require_manager(client) -> None:
+    ops_headers = _headers(_token(client, "operations@datastraw.test", "DemoOps!234"))
+    employee_headers = _headers(
+        _token(client, "employee01@datastraw.test", "DemoEmployee!234")
+    )
+    lead_headers = _headers(_token(client, "lead-01@datastraw.test", "DemoLead!234"))
+
+    # Employees only see their own assignments; Pod Leads see their pod; Managers see all.
+    own_assignments = client.get("/api/schedules/assignments", headers=employee_headers)
+    assert own_assignments.status_code == 200
+    assert own_assignments.json()
+    assert all(
+        row["employee_email"] == "employee01@datastraw.test"
+        for row in own_assignments.json()
+    )
+
+    pod_assignments = client.get("/api/schedules/assignments", headers=lead_headers)
+    assert pod_assignments.status_code == 200
+    assert pod_assignments.json()
+
+    # Non-managers cannot create brands, processes, pods, or assignments.
+    assert (
+        client.post(
+            "/api/scheduling/brands",
+            headers=lead_headers,
+            json={"code": "NOPE", "name": "Blocked Brand", "client_name": "Blocked"},
+        ).status_code
+        == 403
+    )
+    assert (
+        client.post(
+            "/api/pods",
+            headers=employee_headers,
+            json={
+                "code": "POD-99",
+                "name": "Blocked Pod",
+                "lead_employee_id": _employee_id(
+                    client, ops_headers, "employee20@datastraw.test"
+                ),
+            },
+        ).status_code
+        == 403
+    )
+
+    # Manager creates a new Pod, Brand, Process, and Employee Assignment, edits, then removes it.
+    lead_candidate_id = _employee_id(client, ops_headers, "employee20@datastraw.test")
+    created_pod = client.post(
+        "/api/pods",
+        headers=ops_headers,
+        json={"code": "POD-06", "name": "Horizon Pod", "lead_employee_id": lead_candidate_id},
+    )
+    assert created_pod.status_code == 201, created_pod.text
+    assert created_pod.json()["code"] == "POD-06"
+
+    created_brand = client.post(
+        "/api/scheduling/brands",
+        headers=ops_headers,
+        json={"code": "SOLARIS", "name": "Solaris Goods", "client_name": "Solaris Inc."},
+    )
+    assert created_brand.status_code == 201, created_brand.text
+    brand_id = created_brand.json()["id"]
+
+    created_process = client.post(
+        "/api/scheduling/processes",
+        headers=ops_headers,
+        json={
+            "brand_id": brand_id,
+            "code": "ACC",
+            "name": "Abandoned Cart Conversions",
+            "description": "Recover abandoned checkouts",
+        },
+    )
+    assert created_process.status_code == 201, created_process.text
+    process_id = created_process.json()["id"]
+
+    assignee_id = _employee_id(client, ops_headers, "employee21@datastraw.test")
+    created_assignment = client.post(
+        "/api/schedules/assignments",
+        headers=ops_headers,
+        json={
+            "employee_id": assignee_id,
+            "process_id": process_id,
+            "is_active": True,
+            "effective_from": "2026-01-01",
+            "effective_to": None,
+        },
+    )
+    assert created_assignment.status_code == 201, created_assignment.text
+    assignment_id = created_assignment.json()["id"]
+
+    listed = client.get(
+        "/api/schedules/assignments",
+        headers=ops_headers,
+        params={"process_id": process_id},
+    )
+    assert listed.status_code == 200
+    assert len(listed.json()) == 1
+    assert listed.json()[0]["brand_code"] == "SOLARIS"
+
+    updated = client.put(
+        f"/api/schedules/assignments/{assignment_id}",
+        headers=ops_headers,
+        json={
+            "employee_id": assignee_id,
+            "process_id": process_id,
+            "is_active": True,
+            "effective_from": "2026-02-01",
+            "effective_to": "2026-12-31",
+        },
+    )
+    assert updated.status_code == 200
+    assert updated.json()["effective_to"] == "2026-12-31"
+
+    removed = client.delete(
+        f"/api/schedules/assignments/{assignment_id}",
+        headers=ops_headers,
+    )
+    assert removed.status_code == 204
+    listed_after = client.get(
+        "/api/schedules/assignments",
+        headers=ops_headers,
+        params={"process_id": process_id},
+    )
+    assert listed_after.status_code == 200
+    assert listed_after.json() == []
+
+
+def test_seeded_demo_dataset_generates_feasible_monthly_roster(client) -> None:
+    ops_headers = _headers(_token(client, "operations@datastraw.test", "DemoOps!234"))
+    generated = client.post(
+        "/api/rosters/generate-alternatives",
+        headers=ops_headers,
+        json={"year": 2027, "month": 1},
+    )
+    assert generated.status_code == 200, generated.text
+    body = generated.json()
+    assert body["solver_status"] in {"OPTIMAL", "FEASIBLE"}
+    assert body["entry_count"] > 0
+    assert len(body["alternatives"]) == 3

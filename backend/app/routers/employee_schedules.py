@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 from app.database import get_db
 from app.dependencies import get_current_user, require_employee_access, require_roles
 from app.models import (
+    Brand,
     Employee,
     EmployeeAssignment,
     EmployeeAvailability,
@@ -17,6 +18,7 @@ from app.models import (
     WeeklyOffPreference,
 )
 from app.schemas.schedules import (
+    EmployeeAssignmentDetail,
     EmployeeAssignmentInput,
     EmployeeAssignmentResponse,
     EmployeeChoice,
@@ -69,6 +71,58 @@ def list_schedule_employees(
     ]
 
 
+@router.get("/assignments", response_model=list[EmployeeAssignmentDetail])
+def list_employee_assignments(
+    employee_id: UUID | None = None,
+    process_id: UUID | None = None,
+    include_inactive: bool = False,
+    db: Session = Depends(get_db),
+    current_user: Employee = Depends(get_current_user),
+) -> list[EmployeeAssignmentDetail]:
+    query = (
+        select(EmployeeAssignment, Employee, Process, Brand)
+        .join(Employee, Employee.id == EmployeeAssignment.employee_id)
+        .join(Process, Process.id == EmployeeAssignment.process_id)
+        .join(Brand, Brand.id == Process.brand_id)
+        .where(Process.is_active.is_(True), Brand.is_active.is_(True))
+    )
+    if not include_inactive:
+        query = query.where(EmployeeAssignment.is_active.is_(True))
+    if current_user.role == EmployeeRole.EMPLOYEE:
+        query = query.where(EmployeeAssignment.employee_id == current_user.id)
+    elif current_user.role == EmployeeRole.POD_LEAD:
+        query = query.where(Employee.pod_id == current_user.pod_id)
+    if employee_id is not None:
+        target = require_active_employee(db, employee_id)
+        require_employee_access(current_user, target)
+        query = query.where(EmployeeAssignment.employee_id == employee_id)
+    if process_id is not None:
+        query = query.where(EmployeeAssignment.process_id == process_id)
+
+    rows = db.execute(
+        query.order_by(Brand.code, Process.code, Employee.full_name)
+    ).all()
+    return [
+        EmployeeAssignmentDetail(
+            id=assignment.id,
+            employee_id=assignment.employee_id,
+            employee_name=employee.full_name,
+            employee_email=employee.email,
+            pod_id=employee.pod_id,
+            process_id=assignment.process_id,
+            brand_id=brand.id,
+            brand_name=brand.name,
+            brand_code=brand.code,
+            process_name=process.name,
+            process_code=process.code,
+            is_active=assignment.is_active,
+            effective_from=assignment.effective_from,
+            effective_to=assignment.effective_to,
+        )
+        for assignment, employee, process, brand in rows
+    ]
+
+
 @router.post(
     "/assignments",
     response_model=EmployeeAssignmentResponse,
@@ -113,6 +167,36 @@ def create_employee_assignment(
     db.refresh(assignment)
     queue_notification_emails(background_tasks, db, notifications)
     return assignment
+
+
+@router.delete(
+    "/assignments/{assignment_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+def delete_employee_assignment(
+    assignment_id: UUID,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+    current_user: Employee = Depends(MANAGER),
+) -> None:
+    assignment = db.get(EmployeeAssignment, assignment_id)
+    if assignment is None:
+        raise HTTPException(status_code=404, detail="Employee assignment not found")
+    impacts = record_roster_change_impact(
+        db,
+        change_type="EMPLOYEE_ASSIGNMENT_REMOVED",
+        source_record_id=assignment.id,
+        changed_by_employee_id=current_user.id,
+        start_date=assignment.effective_from,
+        end_date=assignment.effective_to,
+        employee_id=assignment.employee_id,
+        process_id=assignment.process_id,
+        restrict_employee_to_coverage=False,
+    )
+    notifications = create_schedule_impact_notifications(db, impacts)
+    db.delete(assignment)
+    db.commit()
+    queue_notification_emails(background_tasks, db, notifications)
 
 
 @router.put(
@@ -174,6 +258,36 @@ def update_employee_assignment(
     db.refresh(assignment)
     queue_notification_emails(background_tasks, db, notifications)
     return assignment
+
+
+@router.delete(
+    "/assignments/{assignment_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+def delete_employee_assignment(
+    assignment_id: UUID,
+    background_tasks: BackgroundTasks,
+    db: Session = Depends(get_db),
+    current_user: Employee = Depends(MANAGER),
+) -> None:
+    assignment = db.get(EmployeeAssignment, assignment_id)
+    if assignment is None:
+        raise HTTPException(status_code=404, detail="Employee assignment not found")
+    impacts = record_roster_change_impact(
+        db,
+        change_type="EMPLOYEE_ASSIGNMENT_REMOVED",
+        source_record_id=assignment.id,
+        changed_by_employee_id=current_user.id,
+        start_date=assignment.effective_from,
+        end_date=assignment.effective_to,
+        employee_id=assignment.employee_id,
+        process_id=assignment.process_id,
+        restrict_employee_to_coverage=False,
+    )
+    notifications = create_schedule_impact_notifications(db, impacts)
+    db.delete(assignment)
+    db.commit()
+    queue_notification_emails(background_tasks, db, notifications)
 
 
 @router.get(

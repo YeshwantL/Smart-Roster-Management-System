@@ -32,6 +32,17 @@ class EmployeeAssignmentResponse(EmployeeAssignmentInput):
     model_config = ConfigDict(from_attributes=True)
 
 
+class EmployeeAssignmentDetail(EmployeeAssignmentResponse):
+    employee_name: str
+    employee_email: str
+    pod_id: UUID
+    brand_id: UUID
+    brand_name: str
+    brand_code: str
+    process_name: str
+    process_code: str
+
+
 class WeeklyAvailabilityInput(BaseModel):
     employee_id: UUID
     day_of_week: int = Field(ge=0, le=6)

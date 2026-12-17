@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import {
   apiRequest,
+  type BrandRecord,
   type CompOffRecord,
   type CurrentUser,
+  type EmployeeAssignmentRecord,
   type EmployeeChoice,
   type EmployeeWeeklyOff,
   type Holiday,
@@ -11,6 +13,7 @@ import {
   type LeaveType,
   type OperatingCalendar,
   type OperatingRule,
+  type PodChoice,
   type ProcessChoice,
   type ScheduleException,
   type WeeklyAvailability,
@@ -24,7 +27,9 @@ type Panel =
   | "approvals"
   | "weekly-offs"
   | "holidays"
-  | "operating-rules";
+  | "operating-rules"
+  | "assignments"
+  | "organization";
 
 const panels: { id: Panel; label: string }[] = [
   { id: "calendars", label: "Calendars" },
@@ -34,6 +39,8 @@ const panels: { id: Panel; label: string }[] = [
   { id: "weekly-offs", label: "Weekly offs" },
   { id: "holidays", label: "Public holidays" },
   { id: "operating-rules", label: "Operating rules" },
+  { id: "assignments", label: "Assignments" },
+  { id: "organization", label: "Brands & Pods" },
 ];
 
 const weekdays = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
@@ -68,6 +75,9 @@ function SchedulingManagement({
   const [preferences, setPreferences] = useState<WeeklyOffPreference[]>([]);
   const [compOffs, setCompOffs] = useState<CompOffRecord[]>([]);
   const [leaves, setLeaves] = useState<LeaveRequest[]>([]);
+  const [assignments, setAssignments] = useState<EmployeeAssignmentRecord[]>([]);
+  const [brands, setBrands] = useState<BrandRecord[]>([]);
+  const [pods, setPods] = useState<PodChoice[]>([]);
   const [selectedEmployeeId, setSelectedEmployeeId] = useState(user.id);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -81,16 +91,29 @@ function SchedulingManagement({
     setIsLoading(true);
     setError("");
     try {
-      const [employeeRows, processRows, calendarRows, ruleRows, holidayRows, overrideRows, leaveRows] =
-        await Promise.all([
-          apiRequest<EmployeeChoice[]>(token, "/api/schedules/employees"),
-          apiRequest<ProcessChoice[]>(token, "/api/scheduling/processes"),
-          apiRequest<OperatingCalendar[]>(token, "/api/scheduling/operating-calendars"),
-          apiRequest<OperatingRule[]>(token, "/api/scheduling/operating-rules"),
-          apiRequest<Holiday[]>(token, "/api/scheduling/holidays"),
-          apiRequest<HolidayOverride[]>(token, "/api/scheduling/holiday-overrides"),
-          apiRequest<LeaveRequest[]>(token, "/api/leaves"),
-        ]);
+      const [
+        employeeRows,
+        processRows,
+        calendarRows,
+        ruleRows,
+        holidayRows,
+        overrideRows,
+        leaveRows,
+        assignmentRows,
+        brandRows,
+        podRows,
+      ] = await Promise.all([
+        apiRequest<EmployeeChoice[]>(token, "/api/schedules/employees"),
+        apiRequest<ProcessChoice[]>(token, "/api/scheduling/processes"),
+        apiRequest<OperatingCalendar[]>(token, "/api/scheduling/operating-calendars"),
+        apiRequest<OperatingRule[]>(token, "/api/scheduling/operating-rules"),
+        apiRequest<Holiday[]>(token, "/api/scheduling/holidays"),
+        apiRequest<HolidayOverride[]>(token, "/api/scheduling/holiday-overrides"),
+        apiRequest<LeaveRequest[]>(token, "/api/leaves"),
+        apiRequest<EmployeeAssignmentRecord[]>(token, "/api/schedules/assignments?include_inactive=true"),
+        apiRequest<BrandRecord[]>(token, "/api/scheduling/brands"),
+        canManage ? apiRequest<PodChoice[]>(token, "/api/pods") : Promise.resolve([]),
+      ]);
       setEmployees(rows(employeeRows));
       setProcesses(rows(processRows));
       setCalendars(rows(calendarRows));
@@ -98,12 +121,15 @@ function SchedulingManagement({
       setHolidays(rows(holidayRows));
       setOverrides(rows(overrideRows));
       setLeaves(rows(leaveRows));
+      setAssignments(rows(assignmentRows));
+      setBrands(rows(brandRows));
+      setPods(rows(podRows));
     } catch (requestError) {
       setError(requestError instanceof Error ? requestError.message : "Unable to load scheduling data");
     } finally {
       setIsLoading(false);
     }
-  }, [token]);
+  }, [canManage, token]);
 
   const loadEmployeeData = useCallback(async () => {
     if (!selectedEmployeeId) return;
@@ -191,18 +217,20 @@ function SchedulingManagement({
         <button className="secondary-button" onClick={() => void refresh()}>Refresh data</button>
       </div>
       <div className="management-tabs" role="tablist" aria-label="Schedule management sections">
-        {panels.map((item) => (
-          <button
-            type="button"
-            role="tab"
-            aria-selected={panel === item.id}
-            className={panel === item.id ? "management-tab selected" : "management-tab"}
-            key={item.id}
-            onClick={() => setPanel(item.id)}
-          >
-            {item.label}
-          </button>
-        ))}
+        {panels
+          .filter((item) => item.id !== "organization" || canManage)
+          .map((item) => (
+            <button
+              type="button"
+              role="tab"
+              aria-selected={panel === item.id}
+              className={panel === item.id ? "management-tab selected" : "management-tab"}
+              key={item.id}
+              onClick={() => setPanel(item.id)}
+            >
+              {item.label}
+            </button>
+          ))}
       </div>
       {error && <div className="management-message error-message" role="alert">{error}</div>}
       {notice && <div className="management-message success-message" role="status">{notice}</div>}
@@ -299,6 +327,27 @@ function SchedulingManagement({
               rules={rules}
               onSubmit={submit}
               processLabel={processLabel}
+            />
+          )}
+          {panel === "assignments" && (
+            <AssignmentsPanel
+              canManage={canManage}
+              token={token}
+              employees={employeeOptions}
+              processes={processes}
+              assignments={assignments}
+              onSubmit={submit}
+              runAction={runAction}
+            />
+          )}
+          {panel === "organization" && canManage && (
+            <OrganizationPanel
+              token={token}
+              employees={employees}
+              pods={pods}
+              brands={brands}
+              processes={processes}
+              onSubmit={submit}
             />
           )}
         </>
@@ -968,6 +1017,304 @@ function OperatingRulesPanel({
             </article>
           ))}
           {rules.length === 0 && <p className="muted">No operating shifts configured.</p>}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function AssignmentsPanel({
+  canManage,
+  token,
+  employees,
+  processes,
+  assignments,
+  onSubmit,
+  runAction,
+}: {
+  canManage: boolean;
+  token: string;
+  employees: EmployeeChoice[];
+  processes: ProcessChoice[];
+  assignments: EmployeeAssignmentRecord[];
+  onSubmit: (event: FormEvent<HTMLFormElement>, action: () => Promise<unknown>) => Promise<void>;
+  runAction: (action: () => Promise<unknown>) => Promise<void>;
+}) {
+  const [editing, setEditing] = useState<EmployeeAssignmentRecord | null>(null);
+  const [filterText, setFilterText] = useState("");
+  const filtered = useMemo(() => {
+    const q = filterText.trim().toLocaleLowerCase();
+    if (!q) return assignments;
+    return assignments.filter((item) => (
+      item.employee_name.toLocaleLowerCase().includes(q)
+      || item.brand_name.toLocaleLowerCase().includes(q)
+      || item.process_name.toLocaleLowerCase().includes(q)
+    ));
+  }, [assignments, filterText]);
+
+  return (
+    <div className="management-columns">
+      {canManage && (
+        <form
+          key={editing?.id ?? "new-assignment"}
+          className="management-card management-form"
+          onSubmit={(event) => void onSubmit(event, async () => {
+            const form = new FormData(event.currentTarget);
+            await apiRequest(
+              token,
+              editing ? `/api/schedules/assignments/${editing.id}` : "/api/schedules/assignments",
+              {
+                method: editing ? "PUT" : "POST",
+                body: {
+                  employee_id: form.get("employee_id"),
+                  process_id: form.get("process_id"),
+                  effective_from: form.get("effective_from"),
+                  effective_to: form.get("effective_to") || null,
+                  is_active: form.get("is_active") === "on",
+                },
+              },
+            );
+            setEditing(null);
+          })}
+        >
+          <h2>{editing ? "Edit brand-process assignment" : "Assign employee to brand process"}</h2>
+          <p>Grant or update an employee&apos;s eligibility to cover a brand and process.</p>
+          <label>
+            Employee
+            <select name="employee_id" required defaultValue={editing?.employee_id ?? employees[0]?.id ?? ""}>
+              {employees.map((employee) => (
+                <option value={employee.id} key={employee.id}>
+                  {employee.full_name} ({employee.email})
+                </option>
+              ))}
+            </select>
+          </label>
+          <label>
+            Brand process
+            <ProcessSelect processes={processes} value={editing?.process_id} />
+          </label>
+          <div className="form-pair">
+            <label>
+              Effective from
+              <input name="effective_from" type="date" defaultValue={editing?.effective_from ?? "2026-01-01"} required />
+            </label>
+            <label>
+              Effective to
+              <input name="effective_to" type="date" defaultValue={editing?.effective_to ?? ""} />
+            </label>
+          </div>
+          <label className="checkbox-label">
+            <input name="is_active" type="checkbox" defaultChecked={editing?.is_active ?? true} /> Active assignment
+          </label>
+          <button className="primary-button" type="submit" disabled={!employees.length || !processes.length}>
+            {editing ? "Save assignment" : "Add assignment"}
+          </button>
+          {editing && (
+            <button className="secondary-button" type="button" onClick={() => setEditing(null)}>
+              Cancel edit
+            </button>
+          )}
+        </form>
+      )}
+      <div className="management-card">
+        <h2>Employee assignments ({filtered.length})</h2>
+        <p>Employees can only be scheduled for processes where they hold an active assignment.</p>
+        <div className="management-toolbar">
+          <label>
+            Filter assignments
+            <input
+              type="search"
+              placeholder="Search employee, brand, or process…"
+              value={filterText}
+              onChange={(event) => setFilterText(event.target.value)}
+            />
+          </label>
+        </div>
+        <div className="management-list">
+          {filtered.map((item) => (
+            <article className="management-list-row" key={item.id}>
+              <div>
+                <strong>{item.employee_name} · {item.brand_name} ({item.process_name})</strong>
+                <span>{item.effective_from} – {item.effective_to ?? "Ongoing"}</span>
+              </div>
+              <div className="management-row-actions">
+                <span className={`status-pill ${item.is_active ? "approved" : "neutral"}`}>
+                  {item.is_active ? "Active" : "Inactive"}
+                </span>
+                {canManage && (
+                  <>
+                    <button className="inline-action" type="button" onClick={() => setEditing(item)}>
+                      Edit
+                    </button>
+                    <button
+                      className="inline-action"
+                      type="button"
+                      onClick={() => void runAction(() => apiRequest(token, `/api/schedules/assignments/${item.id}`, { method: "DELETE" }))}
+                    >
+                      Remove
+                    </button>
+                  </>
+                )}
+              </div>
+            </article>
+          ))}
+          {filtered.length === 0 && <p className="muted">No assignments match your filter.</p>}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function OrganizationPanel({
+  token,
+  employees,
+  pods,
+  brands,
+  processes,
+  onSubmit,
+}: {
+  token: string;
+  employees: EmployeeChoice[];
+  pods: PodChoice[];
+  brands: BrandRecord[];
+  processes: ProcessChoice[];
+  onSubmit: (event: FormEvent<HTMLFormElement>, action: () => Promise<unknown>) => Promise<void>;
+}) {
+  const eligibleLeads = employees.filter(
+    (employee) => employee.role === "EMPLOYEE",
+  );
+
+  return (
+    <div className="management-columns">
+      <div className="management-card">
+        <form
+          className="management-form"
+          onSubmit={(event) => void onSubmit(event, async () => {
+            const form = new FormData(event.currentTarget);
+            const target = event.currentTarget;
+            await apiRequest(token, "/api/scheduling/brands", {
+              method: "POST",
+              body: {
+                code: form.get("code"),
+                name: form.get("name"),
+                client_name: form.get("client_name"),
+              },
+            });
+            target.reset();
+          })}
+        >
+          <h2>Add brand</h2>
+          <p>Register a new D2C brand so processes, calendars, and staff can be configured.</p>
+          <div className="form-pair">
+            <label>Brand code<input name="code" placeholder="SOLARIS" maxLength={32} required /></label>
+            <label>Brand name<input name="name" placeholder="Solaris Botanicals" maxLength={120} required /></label>
+          </div>
+          <label>Client name<input name="client_name" placeholder="Solaris Botanicals Ltd." maxLength={120} /></label>
+          <button className="primary-button" type="submit">Create brand</button>
+        </form>
+
+        <form
+          className="management-form"
+          style={{ marginTop: "20px", paddingTop: "18px", borderTop: "1px solid var(--border-subtle)" }}
+          onSubmit={(event) => void onSubmit(event, async () => {
+            const form = new FormData(event.currentTarget);
+            const target = event.currentTarget;
+            await apiRequest(token, "/api/scheduling/processes", {
+              method: "POST",
+              body: {
+                brand_id: form.get("brand_id"),
+                code: form.get("code"),
+                name: form.get("name"),
+                description: form.get("description"),
+              },
+            });
+            target.reset();
+          })}
+        >
+          <h2>Add process to brand</h2>
+          <label>
+            Brand
+            <select name="brand_id" required defaultValue={brands[0]?.id ?? ""}>
+              {brands.map((brand) => (
+                <option value={brand.id} key={brand.id}>{brand.name} ({brand.code})</option>
+              ))}
+            </select>
+          </label>
+          <div className="form-pair">
+            <label>Process code<input name="code" placeholder="ACC" maxLength={32} required /></label>
+            <label>Process name<input name="name" placeholder="Abandoned Cart Conversions" maxLength={120} required /></label>
+          </div>
+          <label>Description<input name="description" placeholder="Process scope and SLA" maxLength={500} /></label>
+          <button className="primary-button" type="submit" disabled={!brands.length}>Create process</button>
+        </form>
+
+        <form
+          className="management-form"
+          style={{ marginTop: "20px", paddingTop: "18px", borderTop: "1px solid var(--border-subtle)" }}
+          onSubmit={(event) => void onSubmit(event, async () => {
+            const form = new FormData(event.currentTarget);
+            const target = event.currentTarget;
+            await apiRequest(token, "/api/pods", {
+              method: "POST",
+              body: {
+                code: form.get("code"),
+                name: form.get("name"),
+                lead_employee_id: form.get("lead_employee_id"),
+              },
+            });
+            target.reset();
+          })}
+        >
+          <h2>Add operational pod</h2>
+          <p>Creates a new pod and promotes the selected employee to lead it.</p>
+          <div className="form-pair">
+            <label>Pod code<input name="code" placeholder="POD-06" maxLength={32} required /></label>
+            <label>Pod name<input name="name" placeholder="Horizon Pod" maxLength={120} required /></label>
+          </div>
+          <label>
+            Pod lead
+            <select name="lead_employee_id" required defaultValue={eligibleLeads[0]?.id ?? ""}>
+              {eligibleLeads.map((employee) => (
+                <option value={employee.id} key={employee.id}>{employee.full_name} ({employee.email})</option>
+              ))}
+            </select>
+          </label>
+          <button className="primary-button" type="submit" disabled={!eligibleLeads.length}>Create pod</button>
+        </form>
+      </div>
+
+      <div className="management-card">
+        <h2>Operational pods ({pods.length})</h2>
+        <div className="management-list">
+          {pods.map((pod) => (
+            <article className="management-list-row" key={pod.id}>
+              <div>
+                <strong>{pod.name} ({pod.code})</strong>
+                <span>{pod.member_count} members</span>
+              </div>
+              <span className="status-pill approved">Active</span>
+            </article>
+          ))}
+        </div>
+
+        <h3 style={{ marginTop: "20px" }}>Brands &amp; processes ({brands.length} brands · {processes.length} processes)</h3>
+        <div className="management-list">
+          {brands.map((brand) => {
+            const brandProcesses = processes.filter((process) => process.brand_id === brand.id);
+            return (
+              <article className="management-list-row" key={brand.id}>
+                <div>
+                  <strong>{brand.name} ({brand.code})</strong>
+                  <span>
+                    {brandProcesses.length
+                      ? brandProcesses.map((process) => process.process_name).join(", ")
+                      : "No processes configured yet"}
+                  </span>
+                </div>
+                <span className="status-pill neutral">{brandProcesses.length} processes</span>
+              </article>
+            );
+          })}
         </div>
       </div>
     </div>

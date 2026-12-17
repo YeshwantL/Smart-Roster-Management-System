@@ -19,6 +19,8 @@ from app.models import (
     Process,
 )
 from app.schemas.calendar import (
+    BrandInput,
+    BrandResponse,
     HolidayInput,
     HolidayProcessOverrideInput,
     HolidayProcessOverrideResponse,
@@ -29,6 +31,7 @@ from app.schemas.calendar import (
     OperatingRuleInput,
     OperatingRuleResponse,
     ProcessChoice,
+    ProcessInput,
 )
 from app.services.scheduling import (
     ensure_operating_calendar_no_overlap,
@@ -40,6 +43,39 @@ from app.services.roster_impacts import record_roster_change_impact
 
 router = APIRouter(prefix="/api/scheduling", tags=["scheduling"])
 MANAGER = require_roles(EmployeeRole.ADMIN, EmployeeRole.OPERATIONS_MANAGER)
+
+
+@router.get("/brands", response_model=list[BrandResponse])
+def list_brands(
+    db: Session = Depends(get_db),
+    _: Employee = Depends(get_current_user),
+) -> list[Brand]:
+    return list(
+        db.scalars(
+            select(Brand).where(Brand.is_active.is_(True)).order_by(Brand.code)
+        ).all()
+    )
+
+
+@router.post("/brands", response_model=BrandResponse, status_code=status.HTTP_201_CREATED)
+def create_brand(
+    payload: BrandInput,
+    db: Session = Depends(get_db),
+    _: Employee = Depends(MANAGER),
+) -> Brand:
+    existing = db.scalar(
+        select(Brand.id).where((Brand.code == payload.code) | (Brand.name == payload.name))
+    )
+    if existing is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="A brand with this code or name already exists.",
+        )
+    brand = Brand(**payload.model_dump())
+    db.add(brand)
+    db.commit()
+    db.refresh(brand)
+    return brand
 
 
 @router.get("/processes", response_model=list[ProcessChoice])
@@ -64,6 +100,44 @@ def list_processes(
         )
         for process, brand in rows
     ]
+
+
+@router.post(
+    "/processes",
+    response_model=ProcessChoice,
+    status_code=status.HTTP_201_CREATED,
+)
+def create_process(
+    payload: ProcessInput,
+    db: Session = Depends(get_db),
+    _: Employee = Depends(MANAGER),
+) -> ProcessChoice:
+    brand = db.get(Brand, payload.brand_id)
+    if brand is None or not brand.is_active:
+        raise HTTPException(status_code=404, detail="Active brand not found")
+    existing = db.scalar(
+        select(Process.id).where(
+            Process.brand_id == brand.id,
+            (Process.code == payload.code) | (Process.name == payload.name),
+        )
+    )
+    if existing is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="This brand already has a process with that code or name.",
+        )
+    process = Process(**payload.model_dump())
+    db.add(process)
+    db.commit()
+    db.refresh(process)
+    return ProcessChoice(
+        id=process.id,
+        brand_id=brand.id,
+        brand_name=brand.name,
+        brand_code=brand.code,
+        process_name=process.name,
+        process_code=process.code,
+    )
 
 
 @router.get("/operating-day", response_model=OperatingDayResponse)

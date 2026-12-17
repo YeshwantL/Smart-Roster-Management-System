@@ -6,6 +6,47 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from app.models.enums import HolidayPolicy
 
 
+class BrandInput(BaseModel):
+    code: str = Field(min_length=2, max_length=32)
+    name: str = Field(min_length=2, max_length=120)
+    client_name: str = Field(default="", max_length=120)
+
+    @model_validator(mode="after")
+    def normalize_fields(self) -> "BrandInput":
+        self.code = self.code.strip().upper()
+        self.name = self.name.strip()
+        self.client_name = self.client_name.strip() or self.name
+        if not self.code or not self.name:
+            raise ValueError("Brand code and name are required")
+        return self
+
+
+class BrandResponse(BaseModel):
+    id: UUID
+    code: str
+    name: str
+    client_name: str
+    is_active: bool
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class ProcessInput(BaseModel):
+    brand_id: UUID
+    code: str = Field(min_length=2, max_length=32)
+    name: str = Field(min_length=2, max_length=120)
+    description: str = Field(default="", max_length=500)
+
+    @model_validator(mode="after")
+    def normalize_fields(self) -> "ProcessInput":
+        self.code = self.code.strip().upper()
+        self.name = self.name.strip()
+        self.description = self.description.strip()
+        if not self.code or not self.name:
+            raise ValueError("Process code and name are required")
+        return self
+
+
 class ProcessChoice(BaseModel):
     id: UUID
     brand_id: UUID

@@ -46,6 +46,31 @@ export interface PodChoice {
   member_count: number;
 }
 
+export interface BrandRecord {
+  id: string;
+  code: string;
+  name: string;
+  client_name: string;
+  is_active: boolean;
+}
+
+export interface EmployeeAssignmentRecord {
+  id: string;
+  employee_id: string;
+  employee_name: string;
+  employee_email: string;
+  pod_id: string;
+  process_id: string;
+  brand_id: string;
+  brand_name: string;
+  brand_code: string;
+  process_name: string;
+  process_code: string;
+  is_active: boolean;
+  effective_from: string;
+  effective_to: string | null;
+}
+
 export interface Holiday {
   id: string;
   date: string;

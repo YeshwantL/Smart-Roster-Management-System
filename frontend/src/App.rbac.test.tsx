@@ -249,4 +249,27 @@ describe("role-based navigation and employee actions", () => {
 
     expect(document.documentElement.dataset.theme).toBe("light");
   });
+
+  it("shows Assignments and Brands & Pods tabs to managers while hiding Brands & Pods from employees", async () => {
+    await signIn("OPERATIONS_MANAGER");
+    fireEvent.click(screen.getByRole("button", { name: "Schedule" }));
+    await screen.findByRole("heading", { name: "Schedule management" });
+
+    expect(screen.getByRole("tab", { name: "Assignments" })).toBeTruthy();
+    expect(screen.getByRole("tab", { name: "Brands & Pods" })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("tab", { name: "Assignments" }));
+    await screen.findByRole("heading", { name: /Employee assignments/ });
+
+    fireEvent.click(screen.getByRole("tab", { name: "Brands & Pods" }));
+    await screen.findByRole("heading", { name: "Add brand" });
+    await screen.findByRole("heading", { name: "Add operational pod" });
+
+    cleanup();
+    await signIn("EMPLOYEE");
+    fireEvent.click(screen.getByRole("button", { name: "Schedule" }));
+    await screen.findByRole("heading", { name: "Schedule management" });
+    expect(screen.getByRole("tab", { name: "Assignments" })).toBeTruthy();
+    expect(screen.queryByRole("tab", { name: "Brands & Pods" })).toBeNull();
+  });
 });
