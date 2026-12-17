@@ -18,4 +18,4 @@ EXPOSE 10000
 
 USER app
 
-CMD ["sh", "-c", "python -m alembic upgrade head && exec uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-10000}"]
+CMD ["sh", "-c", "python -m alembic upgrade head && if [ \"${SEED_DEMO_DATA:-false}\" = \"true\" ]; then python -m app.services.seed; fi && exec uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-10000}"]

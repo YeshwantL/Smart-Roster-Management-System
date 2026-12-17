@@ -18,6 +18,8 @@ services:
         generateValue: true
       - key: CORS_ORIGINS
         sync: false
+      - key: SEED_DEMO_DATA
+        value: "true"
 
 databases:
   - name: datastraw-smart-roster-db
