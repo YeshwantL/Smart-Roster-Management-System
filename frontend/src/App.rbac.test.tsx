@@ -303,4 +303,32 @@ describe("role-based navigation and employee actions", () => {
     fireEvent.click(screen.getByRole("button", { name: /Pending approvals/ }));
     await screen.findByRole("heading", { name: "Roster approvals" });
   });
+
+  it("restores previously opened pages when browser back navigation fires popstate", async () => {
+    const pushSpy = vi.spyOn(window.history, "pushState");
+    await signIn("OPERATIONS_MANAGER");
+
+    fireEvent.click(screen.getByRole("button", { name: /Active brands/ }));
+    await screen.findByRole("heading", { name: "Add brand" });
+    expect(window.location.search).toContain("page=calendars");
+    expect(window.location.search).toContain("tab=organization");
+
+    fireEvent.click(screen.getByRole("button", { name: "Employees" }));
+    await screen.findByRole("heading", { name: "Employees" });
+    expect(pushSpy.mock.calls.length).toBeGreaterThanOrEqual(2);
+
+    const previousState = pushSpy.mock.calls[0]?.[0];
+    const previousUrl = String(pushSpy.mock.calls[0]?.[2] ?? "/");
+    window.history.replaceState(previousState, "", previousUrl);
+    fireEvent(window, new PopStateEvent("popstate", { state: previousState }));
+    await screen.findByRole("heading", { name: "Add brand" });
+
+    window.history.replaceState({ page: "overview", panel: "calendars" }, "", "/");
+    fireEvent(
+      window,
+      new PopStateEvent("popstate", { state: { page: "overview", panel: "calendars" } }),
+    );
+    await screen.findByRole("heading", { name: "Team dashboard" });
+    pushSpy.mockRestore();
+  });
 });

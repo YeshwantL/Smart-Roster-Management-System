@@ -76,6 +76,7 @@ function App() {
     setToken(null);
     setUser(null);
     setExpiresAt(null);
+    window.history.replaceState(null, "", "/");
   };
 
   useEffect(() => {
@@ -181,28 +182,175 @@ function LoginPage({
   );
 }
 
+const VALID_PAGES = new Set<DashboardPage>([
+  "overview",
+  "roster-views",
+  "calendars",
+  "availability",
+  "leave",
+  "approvals",
+  "rosters",
+  "conflicts",
+  "employees",
+]);
+const VALID_PANELS = new Set<SchedulePanel>([
+  "calendars",
+  "availability",
+  "leave",
+  "approvals",
+  "weekly-offs",
+  "holidays",
+  "operating-rules",
+  "assignments",
+  "organization",
+]);
+const VALID_VIEWS = new Set<DashboardView>([
+  "company",
+  "pod",
+  "brand",
+  "process",
+  "employee",
+]);
+
+type RouteState = {
+  page: DashboardPage;
+  panel: SchedulePanel;
+  view?: DashboardView;
+};
+
+function sanitizeRoute(
+  role: CurrentUser["role"],
+  rawPage?: string | null,
+  rawPanel?: string | null,
+  rawView?: string | null,
+): RouteState {
+  const canGenerateRoster = role === "ADMIN" || role === "OPERATIONS_MANAGER";
+  let page: DashboardPage = VALID_PAGES.has(rawPage as DashboardPage)
+    ? (rawPage as DashboardPage)
+    : "overview";
+  if (!canGenerateRoster && (page === "rosters" || page === "conflicts")) {
+    page = "overview";
+  }
+  if (role === "EMPLOYEE" && page === "employees") {
+    page = "overview";
+  }
+
+  let panel: SchedulePanel = VALID_PANELS.has(rawPanel as SchedulePanel)
+    ? (rawPanel as SchedulePanel)
+    : page === "availability" || page === "leave" || page === "approvals"
+      ? page
+      : "calendars";
+  if (panel === "organization" && !canGenerateRoster) {
+    panel = "calendars";
+  }
+
+  let view: DashboardView | undefined = VALID_VIEWS.has(rawView as DashboardView)
+    ? (rawView as DashboardView)
+    : undefined;
+  if (view) {
+    if (role === "EMPLOYEE") view = "employee";
+    else if (role === "POD_LEAD" && view === "company") view = "pod";
+  }
+
+  return { page, panel, view };
+}
+
+function readRouteFromLocation(role: CurrentUser["role"], state?: unknown): RouteState {
+  if (state && typeof state === "object" && "page" in state) {
+    const route = state as Partial<RouteState>;
+    return sanitizeRoute(role, route.page, route.panel, route.view);
+  }
+  const params = new URLSearchParams(window.location.search);
+  return sanitizeRoute(role, params.get("page"), params.get("tab"), params.get("view"));
+}
+
+function buildRouteUrl(route: RouteState): string {
+  if (route.page === "overview") return "/";
+  const params = new URLSearchParams({ page: route.page });
+  if (
+    route.page === "calendars"
+    || route.page === "availability"
+    || route.page === "leave"
+    || route.page === "approvals"
+  ) {
+    params.set("tab", route.panel);
+  }
+  if (route.page === "roster-views" && route.view) {
+    params.set("view", route.view);
+  }
+  return `/?${params.toString()}`;
+}
+
 function Dashboard({ token, user, theme, onToggleTheme, onLogout }: DashboardProps) {
+  const [initialRoute] = useState<RouteState>(() => readRouteFromLocation(user.role));
   const [health, setHealth] = useState<HealthStatus>("checking");
-  const [activePage, setActivePage] = useState<DashboardPage>("overview");
-  const [schedulePanel, setSchedulePanel] = useState<SchedulePanel>("calendars");
+  const [activePage, setActivePage] = useState<DashboardPage>(initialRoute.page);
+  const [schedulePanel, setSchedulePanel] = useState<SchedulePanel>(initialRoute.panel);
   const [panelRequestKey, setPanelRequestKey] = useState(0);
-  const [rosterView, setRosterView] = useState<DashboardView | undefined>(undefined);
+  const [rosterView, setRosterView] = useState<DashboardView | undefined>(initialRoute.view);
   const canGenerateRoster = user.role === "ADMIN" || user.role === "OPERATIONS_MANAGER";
   const availableNavigation = navigation.filter((item) => (
     (canGenerateRoster || (item.page !== "rosters" && item.page !== "conflicts"))
     && (user.role !== "EMPLOYEE" || item.page !== "employees")
   ));
-  const openPage = (page: DashboardPage, panel?: SchedulePanel, view?: DashboardView) => {
-    setActivePage(page);
-    if (panel) {
-      setSchedulePanel(panel);
+
+  useEffect(() => {
+    window.history.replaceState(initialRoute, "", buildRouteUrl(initialRoute));
+    const handlePopState = (event: PopStateEvent) => {
+      const next = readRouteFromLocation(user.role, event.state);
+      setActivePage(next.page);
+      setSchedulePanel(next.panel);
       setPanelRequestKey((count) => count + 1);
-    } else if (page === "calendars" || page === "availability" || page === "leave" || page === "approvals") {
-      setSchedulePanel(page);
+      setRosterView(next.view);
+    };
+    window.addEventListener("popstate", handlePopState);
+    return () => window.removeEventListener("popstate", handlePopState);
+  }, [initialRoute, user.role]);
+
+  const commitRoute = (next: RouteState) => {
+    if (
+      next.page === activePage
+      && next.panel === schedulePanel
+      && next.view === rosterView
+    ) {
+      return;
+    }
+    window.history.pushState(next, "", buildRouteUrl(next));
+  };
+
+  const openPage = (page: DashboardPage, panel?: SchedulePanel, view?: DashboardView) => {
+    const nextPanel: SchedulePanel = panel ?? (
+      page === "availability" || page === "leave" || page === "approvals" || page === "calendars"
+        ? page
+        : schedulePanel
+    );
+    const nextView = view ?? (page === "roster-views" ? undefined : rosterView);
+    const sanitized = sanitizeRoute(user.role, page, nextPanel, nextView);
+    commitRoute(sanitized);
+    setActivePage(sanitized.page);
+    if (
+      panel
+      || sanitized.page === "calendars"
+      || sanitized.page === "availability"
+      || sanitized.page === "leave"
+      || sanitized.page === "approvals"
+    ) {
+      setSchedulePanel(sanitized.panel);
       setPanelRequestKey((count) => count + 1);
     }
-    if (view) setRosterView(view);
-    else if (page === "roster-views") setRosterView(undefined);
+    setRosterView(sanitized.view);
+  };
+
+  const handleScheduleTabChange = (nextPanel: SchedulePanel) => {
+    const sanitized = sanitizeRoute(user.role, activePage, nextPanel, rosterView);
+    commitRoute(sanitized);
+    setSchedulePanel(sanitized.panel);
+  };
+
+  const handleRosterViewChange = (nextView: DashboardView) => {
+    const sanitized = sanitizeRoute(user.role, "roster-views", schedulePanel, nextView);
+    commitRoute(sanitized);
+    setRosterView(sanitized.view);
   };
   const apiBaseUrl = import.meta.env.VITE_API_BASE_URL ?? "http://localhost:8000";
   const initials = user.full_name
@@ -234,7 +382,15 @@ function Dashboard({ token, user, theme, onToggleTheme, onLogout }: DashboardPro
   return (
     <div className="app-shell">
       <aside className="sidebar">
-        <a className="brand" href="#" aria-label="DataStraw home">
+        <a
+          className="brand"
+          href="/"
+          aria-label="DataStraw home"
+          onClick={(event) => {
+            event.preventDefault();
+            openPage("overview");
+          }}
+        >
           <span className="brand-mark">d</span>
           <span>datastraw<span className="brand-period">.</span></span>
         </a>
@@ -331,6 +487,7 @@ function Dashboard({ token, user, theme, onToggleTheme, onLogout }: DashboardPro
               user={user}
               mode="views"
               initialView={rosterView}
+              onViewChange={handleRosterViewChange}
               onOpenRosterViews={() => openPage("roster-views")}
               onOpenConflicts={() => openPage(canGenerateRoster ? "conflicts" : "roster-views")}
               onOpenEmployees={() => openPage(user.role === "EMPLOYEE" ? "roster-views" : "employees")}
@@ -365,8 +522,9 @@ function Dashboard({ token, user, theme, onToggleTheme, onLogout }: DashboardPro
               <SchedulingManagement
                 token={token}
                 user={user}
-                initialPanel="approvals"
+                initialPanel={schedulePanel}
                 panelRequestKey={panelRequestKey}
+                onPanelChange={handleScheduleTabChange}
               />
             </>
           ) : (
@@ -375,6 +533,7 @@ function Dashboard({ token, user, theme, onToggleTheme, onLogout }: DashboardPro
               user={user}
               initialPanel={schedulePanel}
               panelRequestKey={panelRequestKey}
+              onPanelChange={handleScheduleTabChange}
             />
           )}
         </div>

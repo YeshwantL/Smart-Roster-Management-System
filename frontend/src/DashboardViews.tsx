@@ -21,6 +21,7 @@ type Props = {
   user: CurrentUser;
   mode: "overview" | "views";
   initialView?: ViewKind;
+  onViewChange?: (view: ViewKind) => void;
   onOpenRosterViews: () => void;
   onOpenConflicts: () => void;
   onOpenEmployees: () => void;
@@ -62,6 +63,7 @@ function DashboardViews({
   user,
   mode,
   initialView,
+  onViewChange,
   onOpenRosterViews,
   onOpenConflicts,
   onOpenEmployees,
@@ -284,7 +286,10 @@ function DashboardViews({
                 aria-selected={view === item}
                 className={`dashboard-view-tab${view === item ? " active" : ""}`}
                 key={item}
-                onClick={() => setView(item)}
+                onClick={() => {
+                  setView(item);
+                  onViewChange?.(item);
+                }}
               >
                 {viewLabels[item]}
               </button>

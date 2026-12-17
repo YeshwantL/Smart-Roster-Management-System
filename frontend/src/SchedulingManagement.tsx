@@ -55,11 +55,13 @@ function SchedulingManagement({
   user,
   initialPanel,
   panelRequestKey = 0,
+  onPanelChange,
 }: {
   token: string;
   user: CurrentUser;
   initialPanel: Panel;
   panelRequestKey?: number;
+  onPanelChange?: (panel: Panel) => void;
 }) {
   const canManage = user.role === "ADMIN" || user.role === "OPERATIONS_MANAGER";
   const canCreateLeaveOnBehalf = canManage || user.role === "POD_LEAD";
@@ -228,7 +230,10 @@ function SchedulingManagement({
               aria-selected={panel === item.id}
               className={panel === item.id ? "management-tab selected" : "management-tab"}
               key={item.id}
-              onClick={() => setPanel(item.id)}
+              onClick={() => {
+                setPanel(item.id);
+                onPanelChange?.(item.id);
+              }}
             >
               {item.label}
             </button>
