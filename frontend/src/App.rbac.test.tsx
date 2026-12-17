@@ -346,4 +346,59 @@ describe("role-based navigation and employee actions", () => {
     await screen.findByRole("heading", { name: "Welcome back" });
     expect(window.localStorage.getItem("datastraw-session")).toBeNull();
   });
+
+  it("renders Approve pod roster and Request changes buttons above shifts for Pod Leads", async () => {
+    const fetchMock = await signIn("POD_LEAD");
+    const baseImpl = fetchMock.getMockImplementation()!;
+    fetchMock.mockImplementation(async (request, init) => {
+      const url = new URL(String(request), "http://localhost:8000");
+      if (url.pathname === "/api/roster-approvals") {
+        return response([
+          {
+            id: "appr-1",
+            roster_version_id: "ver-1",
+            year: 2027,
+            month: 1,
+            version_number: 1,
+            pod_id: pod.id,
+            pod_name: pod.name,
+            reviewer_employee_id: "pod_lead-1",
+            reviewer_name: "Test User",
+            status: "PENDING",
+            requested_at: "2026-12-17T10:00:00Z",
+            reviewed_at: null,
+            reviewed_by_name: null,
+            comment: "",
+            entries: [
+              {
+                id: "entry-1",
+                employee_id: "employee-1",
+                employee_name: "Taylor Finch",
+                work_date: "2027-01-04",
+                brand_id: "brand-1",
+                brand_name: "Juniper Outfitters",
+                process_id: "proc-1",
+                process_name: "Customer Support",
+                shift_code: "DAY",
+                start_time: "08:00",
+                end_time: "13:00",
+              },
+            ],
+          },
+        ]);
+      }
+      return baseImpl(request, init);
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Approvals" }));
+    await screen.findByRole("heading", { name: "Roster approvals" });
+    const approveButton = await screen.findByRole("button", { name: "Approve pod roster" });
+    const requestChangesButton = screen.getByRole("button", { name: "Request changes" });
+    const shiftItem = screen.getByText(/Taylor Finch/);
+    expect(
+      approveButton.compareDocumentPosition(shiftItem)
+      & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(requestChangesButton).toBeTruthy();
+  });
 });

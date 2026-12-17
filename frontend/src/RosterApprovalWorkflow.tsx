@@ -124,23 +124,10 @@ function RosterApprovalWorkflow({
                 <header className="roster-approval-card-header">
                   <div>
                     <strong>{item.year}-{String(item.month).padStart(2, "0")} · Version {item.version_number}</strong>
-                    <span>{item.pod_name} · Reviewer: {item.reviewer_name}</span>
+                    <span>{item.pod_name} · Reviewer: {item.reviewer_name} · {item.entries.length} shifts</span>
                   </div>
                   <span className="status-pill pending">Pending</span>
                 </header>
-                <div className="roster-approval-shifts">
-                  {item.entries.length === 0 ? (
-                    <span className="muted">No scheduled shifts for this pod.</span>
-                  ) : item.entries.map((entry) => (
-                    <div className="roster-approval-shift" key={entry.id}>
-                      <strong>{entry.work_date} · {entry.employee_name}</strong>
-                      <span>
-                        {entry.brand_name} / {entry.process_name} · {entry.shift_code} ·{" "}
-                        {entry.start_time}–{entry.end_time}
-                      </span>
-                    </div>
-                  ))}
-                </div>
                 {canDecide && (
                   <div className="roster-approval-actions">
                     <label>
@@ -151,7 +138,7 @@ function RosterApprovalWorkflow({
                           ...current,
                           [item.id]: event.target.value,
                         }))}
-                        placeholder="Required when requesting changes"
+                        placeholder="Optional for approval; required when requesting changes"
                         maxLength={500}
                       />
                     </label>
@@ -175,6 +162,19 @@ function RosterApprovalWorkflow({
                     </div>
                   </div>
                 )}
+                <div className="roster-approval-shifts">
+                  {item.entries.length === 0 ? (
+                    <span className="muted">No scheduled shifts for this pod.</span>
+                  ) : item.entries.map((entry) => (
+                    <div className="roster-approval-shift" key={entry.id}>
+                      <strong>{entry.work_date} · {entry.employee_name}</strong>
+                      <span>
+                        {entry.brand_name} / {entry.process_name} · {entry.shift_code} ·{" "}
+                        {entry.start_time}–{entry.end_time}
+                      </span>
+                    </div>
+                  ))}
+                </div>
               </article>
             ))}
           </section>
