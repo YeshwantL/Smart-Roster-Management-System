@@ -121,6 +121,7 @@ Key API routes:
 | `GET /api/scheduling/operating-day?process_id=<uuid>&date=YYYY-MM-DD` | Resolve Sunday/holiday coverage and applicable shifts for a process |
 | `/api/scheduling/operating-calendars`, `/api/scheduling/operating-rules` | List and manage process-specific calendars and shifts |
 | `/api/scheduling/holidays`, `/api/scheduling/holiday-overrides` | List/edit holidays and configure per-process holiday coverage |
+| `/api/employees`, `/api/employees/{employee_id}` | View employee records; managers can add, edit, deactivate, and reactivate accounts. Deactivation preserves roster and leave history. |
 | `/api/schedules/availability`, `/api/schedules/exceptions` | Manage recurring availability and dated exceptions |
 | `/api/schedules/assignments` | Create or update employee-process assignments (manager-only) |
 | `/api/schedules/weekly-offs`, `/api/schedules/weekly-off-preferences/{employee_id}` | Manage recurring offs and ranked preferences |
@@ -182,6 +183,26 @@ Conflict scans independently validate a saved roster against current rules. They
 ## Authentication and authorization
 
 Sign-in returns a short-lived JWT bearer token. Passwords are stored as Argon2 hashes; the frontend holds the token in memory and does not persist it across reloads. Roles are `ADMIN`, `OPERATIONS_MANAGER`, `POD_LEAD`, and `EMPLOYEE`: managers have organization-wide scheduling and publication rights, Pod Leads review/manage only their pod, and employees can access their own permitted schedule workflows. API dependencies enforce access scope rather than relying on frontend visibility.
+
+### Role-permission matrix
+
+The UI hides actions outside a role's workflow, and the API independently enforces the same role and record scope. Manager schedule permissions are organization-wide; Pod Lead schedule permissions are limited to employees in their own pod; employee self-service is limited to the authenticated employee.
+
+| Action | `ADMIN` | `OPERATIONS_MANAGER` | `POD_LEAD` | `EMPLOYEE` |
+| --- | --- | --- | --- | --- |
+| View dashboard and published roster | Company-wide | Company-wide | Own pod | Own published schedule |
+| View employee directory | All active/inactive | All active/inactive | Active employees in own pod | Own profile only through scoped API; directory UI hidden |
+| Add/edit/deactivate employee accounts | Yes | Yes, except administrator accounts | No | No |
+| Manage availability, dated exceptions, weekly offs, and preferences | Any employee | Any employee | Employees in own pod | Own records |
+| Submit leave requests | Any employee | Any employee | Employees in own pod | Own request only |
+| Review/reject leave | All employees except self | All employees except self | Own pod except self | No |
+| Configure process calendars, operating rules, holidays, assignments, and comp-off awards | Yes | Yes | Read-only configuration; can manage employee schedules within own pod | No |
+| Generate, manually edit, scan/resolve conflicts, and select/publish roster | Yes | Yes | No | No |
+| Review a roster approval | Read queue/history; cannot decide | Read queue/history; cannot decide | Approve or request changes for own pod only | No |
+| Export roster data | Company-wide and scoped reports | Company-wide and scoped reports | Own-pod and employee-scoped reports | Own published schedule only |
+| Read/mark notifications | Own notifications | Own notifications | Own notifications | Own notifications |
+
+Roster publication remains blocked until all required Pod Leads approve. Deactivation is not physical deletion; it preserves roster and leave history. No attendance tracking or shift-swap workflow/API is implemented in this checkout.
 
 ## Production deployment (Render)
 

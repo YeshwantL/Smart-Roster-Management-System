@@ -6,6 +6,7 @@ from app.routers import (
     auth,
     calendar,
     dashboard,
+    employees,
     employee_schedules,
     leaves,
     notifications,
@@ -28,6 +29,7 @@ app.add_middleware(
 app.include_router(auth.router)
 app.include_router(pods.router)
 app.include_router(calendar.router)
+app.include_router(employees.router)
 app.include_router(employee_schedules.router)
 app.include_router(leaves.router)
 app.include_router(rosters.router)

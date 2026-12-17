@@ -22,6 +22,7 @@ type Props = {
   mode: "overview" | "views";
   onOpenRosterViews: () => void;
   onOpenConflicts: () => void;
+  onOpenEmployees: () => void;
 };
 
 const viewLabels: Record<ViewKind, string> = {
@@ -55,6 +56,7 @@ function DashboardViews({
   mode,
   onOpenRosterViews,
   onOpenConflicts,
+  onOpenEmployees,
 }: Props) {
   const today = new Date();
   const [year, setYear] = useState(today.getFullYear());
@@ -357,10 +359,23 @@ function DashboardViews({
 
       <section className="dashboard-metric-grid" aria-label="Roster metrics">
         {metricCards.map((card) => (
-          <article className="dashboard-metric-card" key={card.label}>
-            <div className="metric-heading"><span>{card.label}</span><span className={`metric-icon ${card.color}`}>{card.icon}</span></div>
-            <strong>{isLoading ? "—" : card.value}</strong>
-          </article>
+          card.label === "Total employees" ? (
+            <button
+              className="dashboard-metric-card dashboard-metric-action"
+              type="button"
+              key={card.label}
+              onClick={onOpenEmployees}
+              aria-label={`View employees, ${isLoading ? "loading" : card.value}`}
+            >
+              <span className="metric-heading"><span>{card.label}</span><span className={`metric-icon ${card.color}`}>{card.icon}</span></span>
+              <strong>{isLoading ? "—" : card.value}</strong>
+            </button>
+          ) : (
+            <article className="dashboard-metric-card" key={card.label}>
+              <div className="metric-heading"><span>{card.label}</span><span className={`metric-icon ${card.color}`}>{card.icon}</span></div>
+              <strong>{isLoading ? "—" : card.value}</strong>
+            </article>
+          )
         ))}
       </section>
 

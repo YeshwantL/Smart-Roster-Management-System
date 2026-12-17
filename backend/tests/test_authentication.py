@@ -1,6 +1,8 @@
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 
-from app.models import EmployeeRole
+import jwt
+from app.config import get_settings
+from app.models import Employee, EmployeeRole
 from app.services.security import create_access_token
 
 
@@ -50,6 +52,13 @@ def test_invalid_and_expired_jwts_are_rejected(client) -> None:
     )
     assert expired.status_code == 401
 
+    invalid_subject_token = create_access_token("not-an-employee-uuid")
+    invalid_subject = client.get(
+        "/api/auth/me",
+        headers={"Authorization": f"Bearer {invalid_subject_token}"},
+    )
+    assert invalid_subject.status_code == 401
+
 
 def test_role_based_pod_access(client) -> None:
     admin_login = client.post(
@@ -86,3 +95,25 @@ def test_role_based_pod_access(client) -> None:
         "/api/pods", headers={"Authorization": f"Bearer {employee_token}"}
     )
     assert forbidden.status_code == 403
+
+
+def test_role_is_loaded_from_database_not_client_token_claims(client, db_session) -> None:
+    employee = db_session.query(Employee).filter_by(
+        email="employee01@datastraw.test"
+    ).one()
+    now = datetime.now(timezone.utc)
+    settings = get_settings()
+    token = jwt.encode(
+        {
+            "sub": str(employee.id),
+            "role": EmployeeRole.ADMIN.value,
+            "iat": now,
+            "exp": now + timedelta(minutes=5),
+        },
+        settings.jwt_secret_key,
+        algorithm=settings.jwt_algorithm,
+    )
+    response = client.get(
+        "/api/pods", headers={"Authorization": f"Bearer {token}"}
+    )
+    assert response.status_code == 403

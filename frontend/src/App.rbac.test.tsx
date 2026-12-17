@@ -1,0 +1,147 @@
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { CurrentUser, EmployeeRecord, PodChoice } from "./api";
+import App from "./App";
+
+const pod: PodChoice = {
+  id: "pod-1",
+  code: "POD-01",
+  name: "Pod 01",
+  lead_employee_id: "lead-1",
+  member_count: 1,
+};
+
+const employee: EmployeeRecord = {
+  id: "employee-1",
+  full_name: "Test Employee",
+  email: "employee@example.test",
+  role: "EMPLOYEE",
+  pod_id: pod.id,
+  pod_name: pod.name,
+  is_active: true,
+};
+
+function response(body: unknown): Response {
+  return {
+    ok: true,
+    status: 200,
+    json: async () => body,
+    blob: async () => new Blob(),
+  } as Response;
+}
+
+function mockApi(role: CurrentUser["role"]) {
+  const user: CurrentUser = {
+    id: `${role.toLowerCase()}-1`,
+    full_name: "Test User",
+    email: "test@example.test",
+    role,
+    pod_id: pod.id,
+  };
+
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (request: RequestInfo | URL) => {
+      const url = new URL(String(request), "http://localhost:8000");
+      if (url.pathname === "/api/auth/login") {
+        return response({ access_token: "test-token", expires_in: 1800 });
+      }
+      if (url.pathname === "/api/auth/me") return response(user);
+      if (url.pathname === "/api/health") return response({ status: "ok" });
+      if (url.pathname === "/api/notifications") {
+        return response({ unread_count: 0, items: [] });
+      }
+      if (url.pathname === "/api/dashboard") {
+        return response({
+          metrics: {},
+          entries: [],
+          workload_by_employee: [],
+          coverage_by_process: [],
+          conflicts: [],
+          filters: { employees: [], pods: [], brands: [], processes: [] },
+        });
+      }
+      if (url.pathname === "/api/employees") return response([employee]);
+      if (url.pathname === "/api/pods") return response([pod]);
+      return response([]);
+    }),
+  );
+}
+
+async function signIn(
+  role: CurrentUser["role"],
+  url = "/",
+): Promise<void> {
+  window.history.replaceState({}, "", url);
+  mockApi(role);
+  render(<App />);
+  fireEvent.change(screen.getByLabelText("Work email"), {
+    target: { value: "test@example.test" },
+  });
+  fireEvent.change(screen.getByLabelText("Password"), {
+    target: { value: "test-password" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+  await screen.findByRole("heading", { name: "Team dashboard" });
+}
+
+describe("role-based navigation and employee actions", () => {
+  beforeEach(() => {
+    window.history.replaceState({}, "", "/");
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+    window.history.replaceState({}, "", "/");
+  });
+
+  it.each(["ADMIN", "OPERATIONS_MANAGER"] as const)(
+    "%s can open employee management and manager roster pages",
+    async (role) => {
+      await signIn(role);
+
+      expect(screen.getByRole("button", { name: "Employees" })).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Monthly roster" })).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Conflicts" })).toBeTruthy();
+
+      fireEvent.click(screen.getByRole("button", { name: "Employees" }));
+      await screen.findByRole("heading", { name: "Employees" });
+      expect(screen.getByRole("button", { name: /Add employee/ })).toBeTruthy();
+      expect(screen.getByText(employee.email)).toBeTruthy();
+    },
+  );
+
+  it("limits a Pod Lead to employee management in the UI without manager actions", async () => {
+    await signIn("POD_LEAD");
+
+    expect(screen.queryByRole("button", { name: "Monthly roster" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Conflicts" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Employees" }));
+    await screen.findByRole("heading", { name: "Employees" });
+    expect(screen.queryByRole("button", { name: /Add employee/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Deactivate" })).toBeNull();
+  });
+
+  it("does not expose restricted pages to employees through navigation or URL", async () => {
+    await signIn("EMPLOYEE", "/?page=employees");
+
+    expect(screen.getByRole("heading", { name: "Team dashboard" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Employees" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Monthly roster" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Conflicts" })).toBeNull();
+    expect(screen.queryByRole("heading", { name: "Employees" })).toBeNull();
+  });
+
+  it("lets employees see their request status but not approve or reject requests", async () => {
+    await signIn("EMPLOYEE");
+
+    fireEvent.click(screen.getByRole("button", { name: "Approvals" }));
+    await screen.findByRole("heading", { name: "Leave approval queue" });
+    expect(
+      screen.getByText("Your role can submit leave requests but cannot review them."),
+    ).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Approve" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Reject" })).toBeNull();
+  });
+});

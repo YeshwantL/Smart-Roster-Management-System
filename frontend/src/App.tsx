@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { getCurrentUser, login, type CurrentUser } from "./api";
 import DashboardViews from "./DashboardViews";
+import EmployeeManagement from "./EmployeeManagement";
 import NotificationPanel from "./NotificationPanel";
 import RosterApprovalWorkflow from "./RosterApprovalWorkflow";
 import RosterConflicts from "./RosterConflicts";
@@ -8,7 +9,7 @@ import RosterGeneration from "./RosterGeneration";
 import SchedulingManagement from "./SchedulingManagement";
 
 type HealthStatus = "checking" | "online" | "offline";
-type DashboardPage = "overview" | "roster-views" | "calendars" | "availability" | "leave" | "approvals" | "rosters" | "conflicts";
+type DashboardPage = "overview" | "roster-views" | "calendars" | "availability" | "leave" | "approvals" | "rosters" | "conflicts" | "employees";
 type DashboardProps = {
   token: string;
   user: CurrentUser;
@@ -20,6 +21,7 @@ const navigation = [
   { icon: "▧", label: "Roster views", page: "roster-views" as const },
   { icon: "▤", label: "Schedule", page: "calendars" as const },
   { icon: "♙", label: "Team", page: "availability" as const },
+  { icon: "♙", label: "Employees", page: "employees" as const },
   { icon: "◷", label: "Time off", page: "leave" as const },
   { icon: "✓", label: "Approvals", page: "approvals" as const },
   { icon: "▦", label: "Monthly roster", page: "rosters" as const },
@@ -143,9 +145,10 @@ function Dashboard({ token, user, onLogout }: DashboardProps) {
   const [health, setHealth] = useState<HealthStatus>("checking");
   const [activePage, setActivePage] = useState<DashboardPage>("overview");
   const canGenerateRoster = user.role === "ADMIN" || user.role === "OPERATIONS_MANAGER";
-  const availableNavigation = canGenerateRoster
-    ? navigation
-    : navigation.filter((item) => item.page !== "rosters" && item.page !== "conflicts");
+  const availableNavigation = navigation.filter((item) => (
+    (canGenerateRoster || (item.page !== "rosters" && item.page !== "conflicts"))
+    && (user.role !== "EMPLOYEE" || item.page !== "employees")
+  ));
   const apiBaseUrl = import.meta.env.VITE_API_BASE_URL ?? "http://localhost:8000";
   const initials = user.full_name
     .split(" ")
@@ -238,6 +241,7 @@ function Dashboard({ token, user, onLogout }: DashboardProps) {
               mode="overview"
               onOpenRosterViews={() => setActivePage("roster-views")}
               onOpenConflicts={() => setActivePage("conflicts")}
+              onOpenEmployees={() => setActivePage("employees")}
             />
           ) : activePage === "roster-views" ? (
             <DashboardViews
@@ -246,7 +250,10 @@ function Dashboard({ token, user, onLogout }: DashboardProps) {
               mode="views"
               onOpenRosterViews={() => setActivePage("roster-views")}
               onOpenConflicts={() => setActivePage("conflicts")}
+              onOpenEmployees={() => setActivePage("employees")}
             />
+          ) : activePage === "employees" ? (
+            <EmployeeManagement token={token} user={user} />
           ) : activePage === "rosters" && canGenerateRoster ? (
             <RosterGeneration token={token} user={user} />
           ) : activePage === "conflicts" && canGenerateRoster ? (

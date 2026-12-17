@@ -33,6 +33,19 @@ export interface EmployeeChoice {
   role: EmployeeRole;
 }
 
+export interface EmployeeRecord extends EmployeeChoice {
+  pod_name: string;
+  is_active: boolean;
+}
+
+export interface PodChoice {
+  id: string;
+  code: string;
+  name: string;
+  lead_employee_id: string;
+  member_count: number;
+}
+
 export interface Holiday {
   id: string;
   date: string;

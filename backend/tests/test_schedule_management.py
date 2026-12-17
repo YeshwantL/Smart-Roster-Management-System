@@ -322,3 +322,268 @@ def test_manager_can_add_edit_holidays_and_set_process_override(client) -> None:
     assert resolved.status_code == 200
     assert resolved.json()["requires_coverage"] is False
     assert resolved.json()["shifts"] == []
+
+
+def test_employee_schedule_records_are_scoped_to_the_record_owner(client) -> None:
+    admin_headers = _headers(_token(client, "admin@datastraw.test", "DemoAdmin!234"))
+    employee_one_id = _employee_id(client, admin_headers, "employee01@datastraw.test")
+    employee_two_id = _employee_id(client, admin_headers, "employee02@datastraw.test")
+    assert employee_one_id != employee_two_id
+
+    availability = client.post(
+        "/api/schedules/availability",
+        headers=admin_headers,
+        json={
+            "employee_id": employee_two_id,
+            "day_of_week": 6,
+            "start_time": "00:01",
+            "end_time": "00:02",
+            "is_available": True,
+        },
+    )
+    assert availability.status_code == 201
+    exception = client.post(
+        "/api/schedules/exceptions",
+        headers=admin_headers,
+        json={
+            "employee_id": employee_two_id,
+            "process_id": None,
+            "exception_date": "2040-04-04",
+            "start_time": None,
+            "end_time": None,
+            "is_available": False,
+            "reason": "RBAC ownership test",
+        },
+    )
+    assert exception.status_code == 201
+    weekly_offs = client.get(
+        f"/api/schedules/weekly-offs/{employee_two_id}", headers=admin_headers
+    )
+    assert weekly_offs.status_code == 200
+    occupied_days = {
+        row["day_of_week"] for row in weekly_offs.json() if row["is_active"]
+    }
+    available_day = next(day for day in range(7) if day not in occupied_days)
+    weekly_off = client.post(
+        "/api/schedules/weekly-offs",
+        headers=admin_headers,
+        json={
+            "employee_id": employee_two_id,
+            "day_of_week": available_day,
+            "effective_from": "2040-01-01",
+            "effective_to": None,
+            "is_active": True,
+        },
+    )
+    assert weekly_off.status_code == 201
+    preferences = client.put(
+        f"/api/schedules/weekly-off-preferences/{employee_two_id}",
+        headers=admin_headers,
+        json={"preferences": [{"day_of_week": available_day, "preference_rank": 1}]},
+    )
+    assert preferences.status_code == 200
+    comp_off = client.post(
+        "/api/comp-offs",
+        headers=admin_headers,
+        json={
+            "employee_id": employee_two_id,
+            "earned_on": "2040-01-01",
+            "expires_on": "2040-12-31",
+            "reason": "RBAC ownership test",
+        },
+    )
+    assert comp_off.status_code == 201
+
+    lead_one_headers = _headers(
+        _token(client, "lead-01@datastraw.test", "DemoLead!234")
+    )
+    lead_two_headers = _headers(
+        _token(client, "lead-02@datastraw.test", "DemoLead!234")
+    )
+    employee_two_headers = _headers(
+        _token(client, "employee02@datastraw.test", "DemoEmployee!234")
+    )
+
+    assert client.get(
+        f"/api/schedules/availability/{employee_two_id}", headers=lead_one_headers
+    ).status_code == 403
+    assert client.get(
+        f"/api/schedules/exceptions?employee_id={employee_two_id}",
+        headers=lead_one_headers,
+    ).status_code == 403
+    assert client.get(
+        f"/api/schedules/weekly-offs/{employee_two_id}", headers=lead_one_headers
+    ).status_code == 403
+    assert client.get(
+        f"/api/schedules/weekly-off-preferences/{employee_two_id}",
+        headers=lead_one_headers,
+    ).status_code == 403
+    assert client.get(
+        f"/api/comp-offs/{employee_two_id}", headers=lead_one_headers
+    ).status_code == 403
+
+    assert client.post(
+        "/api/schedules/availability",
+        headers=lead_one_headers,
+        json={
+            "employee_id": employee_two_id,
+            "day_of_week": 6,
+            "start_time": "00:03",
+            "end_time": "00:04",
+            "is_available": True,
+        },
+    ).status_code == 403
+    assert client.delete(
+        f"/api/schedules/availability/{availability.json()['id']}",
+        headers=lead_one_headers,
+    ).status_code == 403
+    assert client.post(
+        "/api/schedules/exceptions",
+        headers=lead_one_headers,
+        json={
+            "employee_id": employee_two_id,
+            "exception_date": "2040-04-05",
+            "start_time": None,
+            "end_time": None,
+            "is_available": False,
+            "reason": "Forbidden cross-pod update",
+        },
+    ).status_code == 403
+    assert client.delete(
+        f"/api/schedules/exceptions/{exception.json()['id']}",
+        headers=lead_one_headers,
+    ).status_code == 403
+    assert client.post(
+        "/api/schedules/weekly-offs",
+        headers=lead_one_headers,
+        json={
+            "employee_id": employee_two_id,
+            "day_of_week": available_day,
+            "effective_from": "2041-01-01",
+            "effective_to": None,
+            "is_active": True,
+        },
+    ).status_code == 403
+    assert client.put(
+        f"/api/schedules/weekly-offs/{weekly_off.json()['id']}",
+        headers=lead_one_headers,
+        json={
+            **weekly_off.json(),
+            "employee_id": employee_one_id,
+            "day_of_week": 3,
+        },
+    ).status_code == 403
+    assert client.put(
+        f"/api/schedules/weekly-off-preferences/{employee_two_id}",
+        headers=lead_one_headers,
+        json={"preferences": [{"day_of_week": 3, "preference_rank": 1}]},
+    ).status_code == 403
+
+    original_weekly_offs = client.get(
+        f"/api/schedules/weekly-offs/{employee_two_id}", headers=admin_headers
+    ).json()
+    assert any(row["id"] == weekly_off.json()["id"] for row in original_weekly_offs)
+
+    assert client.get(
+        f"/api/schedules/availability/{employee_two_id}", headers=lead_two_headers
+    ).status_code == 200
+    assert client.get(
+        f"/api/schedules/availability/{employee_two_id}",
+        headers=employee_two_headers,
+    ).status_code == 200
+    own_availability = client.post(
+        "/api/schedules/availability",
+        headers=employee_two_headers,
+        json={
+            "employee_id": employee_two_id,
+            "day_of_week": 6,
+            "start_time": "00:05",
+            "end_time": "00:06",
+            "is_available": True,
+        },
+    )
+    assert own_availability.status_code == 201
+    own_preferences = client.put(
+        f"/api/schedules/weekly-off-preferences/{employee_two_id}",
+        headers=employee_two_headers,
+        json={"preferences": [{"day_of_week": 4, "preference_rank": 1}]},
+    )
+    assert own_preferences.status_code == 200
+    pod_lead_schedule_change = client.post(
+        "/api/schedules/exceptions",
+        headers=lead_two_headers,
+        json={
+            "employee_id": employee_two_id,
+            "exception_date": "2040-04-06",
+            "start_time": None,
+            "end_time": None,
+            "is_available": False,
+            "reason": "Authorized in-pod schedule change",
+        },
+    )
+    assert pod_lead_schedule_change.status_code == 201
+
+
+def test_leave_review_is_not_available_to_employees_or_other_pods(client) -> None:
+    employee_headers = _headers(
+        _token(client, "employee02@datastraw.test", "DemoEmployee!234")
+    )
+    created = client.post(
+        "/api/leaves",
+        headers=employee_headers,
+        json={
+            "start_date": "2040-05-01",
+            "end_date": "2040-05-01",
+            "leave_type": "PLANNED",
+            "reason": "RBAC leave review test",
+        },
+    )
+    assert created.status_code == 201
+    leave_id = created.json()["id"]
+    decision = {"approved": True, "comment": "Review test"}
+
+    lead_one_headers = _headers(
+        _token(client, "lead-01@datastraw.test", "DemoLead!234")
+    )
+    lead_two_headers = _headers(
+        _token(client, "lead-02@datastraw.test", "DemoLead!234")
+    )
+    assert client.post(
+        f"/api/leaves/{leave_id}/decision",
+        headers=lead_one_headers,
+        json=decision,
+    ).status_code == 403
+    assert client.post(
+        f"/api/leaves/{leave_id}/decision",
+        headers=employee_headers,
+        json=decision,
+    ).status_code == 403
+    approved = client.post(
+        f"/api/leaves/{leave_id}/decision",
+        headers=lead_two_headers,
+        json=decision,
+    )
+    assert approved.status_code == 200
+    assert approved.json()["status"] == "APPROVED"
+
+    next_request = client.post(
+        "/api/leaves",
+        headers=employee_headers,
+        json={
+            "start_date": "2040-05-02",
+            "end_date": "2040-05-02",
+            "leave_type": "PLANNED",
+            "reason": "Operations Manager review test",
+        },
+    )
+    assert next_request.status_code == 201
+    operations_headers = _headers(
+        _token(client, "operations@datastraw.test", "DemoOps!234")
+    )
+    operations_decision = client.post(
+        f"/api/leaves/{next_request.json()['id']}/decision",
+        headers=operations_headers,
+        json=decision,
+    )
+    assert operations_decision.status_code == 200
+    assert operations_decision.json()["status"] == "APPROVED"

@@ -440,6 +440,8 @@ def update_weekly_off(
     weekly_off = db.get(EmployeeWeeklyOff, weekly_off_id)
     if weekly_off is None:
         raise HTTPException(status_code=404, detail="Weekly-off record not found")
+    existing_employee = require_active_employee(db, weekly_off.employee_id)
+    require_employee_access(current_user, existing_employee)
     employee = require_active_employee(db, payload.employee_id)
     require_employee_access(current_user, employee)
     impacts = []

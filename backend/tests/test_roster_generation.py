@@ -534,6 +534,21 @@ def test_pod_approval_scope_transitions_and_notification_delivery(roster_system)
     assert {
         entry["employee_id"] for entry in lead_one_items[0]["entries"]
     } == {str(employee_one.id)}
+    lead_one_history = client.get(
+        f"/api/rosters/{draft['id']}/approvals",
+        headers=lead_one_headers,
+    )
+    lead_two_history = client.get(
+        f"/api/rosters/{draft['id']}/approvals",
+        headers=lead_two_headers,
+    )
+    assert lead_one_history.status_code == lead_two_history.status_code == 200
+    assert {item["pod_id"] for item in lead_one_history.json()} == {
+        str(lead_one.pod_id)
+    }
+    assert {item["pod_id"] for item in lead_two_history.json()} == {
+        str(lead_two.pod_id)
+    }
     lead_notifications = client.get(
         "/api/notifications", headers=lead_one_headers
     ).json()
@@ -2407,6 +2422,79 @@ def test_reporting_permissions_and_optional_google_sheets(
     assert own_schedule.status_code == 200, own_schedule.text
     own_rows = list(csv.reader(io.StringIO(own_schedule.text)))
     assert {row[0] for row in own_rows[1:]} == {str(employee.id)}
+
+    other_employee = _employee(session_factory, "employee02@datastraw.test")
+    employee_other_schedule = client.get(
+        f"/api/reports/rosters/{roster_id}/csv"
+        f"?view=employee&employee_id={other_employee.id}",
+        headers=employee_headers,
+    )
+    assert employee_other_schedule.status_code == 403
+    employee_other_analytics = client.get(
+        f"/api/reports/rosters/{roster_id}/analytics"
+        f"?view=employee&employee_id={other_employee.id}",
+        headers=employee_headers,
+    )
+    assert employee_other_analytics.status_code == 403
+
+    pod_lead_headers = _login_headers(
+        client, "lead-01@datastraw.test", "DemoLead!234"
+    )
+    own_pod_schedule = client.get(
+        f"/api/reports/rosters/{roster_id}/csv?view=pod",
+        headers=pod_lead_headers,
+    )
+    assert own_pod_schedule.status_code == 200
+    operations_headers = _login_headers(
+        client, "operations@datastraw.test", "DemoOps!234"
+    )
+    operations_company_export = client.get(
+        f"/api/reports/rosters/{roster_id}/csv?view=company",
+        headers=operations_headers,
+    )
+    assert operations_company_export.status_code == 200
+    foreign_pod_csv = client.get(
+        f"/api/reports/rosters/{roster_id}/csv"
+        f"?view=pod&pod_id={other_employee.pod_id}",
+        headers=pod_lead_headers,
+    )
+    assert foreign_pod_csv.status_code == 403
+    foreign_pod_excel = client.get(
+        f"/api/reports/rosters/{roster_id}/excel"
+        f"?view=pod&pod_id={other_employee.pod_id}",
+        headers=pod_lead_headers,
+    )
+    assert foreign_pod_excel.status_code == 403
+    foreign_pod_analytics = client.get(
+        f"/api/reports/rosters/{roster_id}/analytics"
+        f"?view=pod&pod_id={other_employee.pod_id}",
+        headers=pod_lead_headers,
+    )
+    assert foreign_pod_analytics.status_code == 403
+
+    dashboard_params = f"year={YEAR}&month={MONTH}&view=employee&employee_id={other_employee.id}"
+    employee_dashboard = client.get(
+        f"/api/dashboard?{dashboard_params}",
+        headers=employee_headers,
+    )
+    assert employee_dashboard.status_code == 200
+    assert {
+        row["id"] for row in employee_dashboard.json()["filters"]["employees"]
+    } == {str(employee.id)}
+    assert all(
+        row["employee_id"] == str(employee.id)
+        for row in employee_dashboard.json()["entries"]
+    )
+    lead_dashboard = client.get(
+        f"/api/dashboard?year={YEAR}&month={MONTH}&view=pod"
+        f"&pod_id={other_employee.pod_id}",
+        headers=pod_lead_headers,
+    )
+    assert lead_dashboard.status_code == 200
+    assert all(
+        row["pod_id"] == str(employee.pod_id)
+        for row in lead_dashboard.json()["filters"]["employees"]
+    )
 
     payload = {"roster_id": roster_id, "view": "company"}
     monkeypatch.delenv("GOOGLE_SERVICE_ACCOUNT_JSON", raising=False)
