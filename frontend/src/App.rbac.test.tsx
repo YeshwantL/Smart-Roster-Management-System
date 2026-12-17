@@ -122,6 +122,8 @@ describe("role-based navigation and employee actions", () => {
     cleanup();
     vi.unstubAllGlobals();
     window.history.replaceState({}, "", "/");
+    window.localStorage.clear();
+    delete document.documentElement.dataset.theme;
   });
 
   it.each(["ADMIN", "OPERATIONS_MANAGER"] as const)(
@@ -230,5 +232,21 @@ describe("role-based navigation and employee actions", () => {
     expect(JSON.parse(String(request?.[1]?.body))).toMatchObject({
       employee_id: "employee-1",
     });
+  });
+
+  it("toggles dark mode from the sidebar menu button", async () => {
+    await signIn("EMPLOYEE");
+    expect(document.documentElement.dataset.theme).toBe("light");
+
+    const toggleToDark = screen.getByRole("button", { name: "Switch to dark mode" });
+    expect(toggleToDark.getAttribute("aria-pressed")).toBe("false");
+    fireEvent.click(toggleToDark);
+
+    expect(document.documentElement.dataset.theme).toBe("dark");
+    const toggleToLight = screen.getByRole("button", { name: "Switch to light mode" });
+    expect(toggleToLight.getAttribute("aria-pressed")).toBe("true");
+    fireEvent.click(toggleToLight);
+
+    expect(document.documentElement.dataset.theme).toBe("light");
   });
 });

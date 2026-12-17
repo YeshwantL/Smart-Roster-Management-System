@@ -9,12 +9,25 @@ import RosterGeneration from "./RosterGeneration";
 import SchedulingManagement from "./SchedulingManagement";
 
 type HealthStatus = "checking" | "online" | "offline";
+type ThemeMode = "light" | "dark";
 type DashboardPage = "overview" | "roster-views" | "calendars" | "availability" | "leave" | "approvals" | "rosters" | "conflicts" | "employees";
 type DashboardProps = {
   token: string;
   user: CurrentUser;
+  theme: ThemeMode;
+  onToggleTheme: () => void;
   onLogout: () => void;
 };
+
+function getInitialTheme(): ThemeMode {
+  try {
+    const saved = window.localStorage.getItem("datastraw-theme");
+    if (saved === "light" || saved === "dark") return saved;
+  } catch {
+    // Ignore storage errors in restricted environments.
+  }
+  return "light";
+}
 
 const navigation = [
   { icon: "▦", label: "Overview", page: "overview" as const },
@@ -33,6 +46,21 @@ function App() {
   const [user, setUser] = useState<CurrentUser | null>(null);
   const [expiresAt, setExpiresAt] = useState<number | null>(null);
   const [loginError, setLoginError] = useState("");
+  const [theme, setTheme] = useState<ThemeMode>(getInitialTheme);
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    document.documentElement.style.colorScheme = theme;
+    try {
+      window.localStorage.setItem("datastraw-theme", theme);
+    } catch {
+      // Ignore storage errors in restricted environments.
+    }
+  }, [theme]);
+
+  const toggleTheme = () => {
+    setTheme((current) => (current === "dark" ? "light" : "dark"));
+  };
 
   const handleLogout = () => {
     setToken(null);
@@ -73,6 +101,8 @@ function App() {
     <Dashboard
       token={token}
       user={user}
+      theme={theme}
+      onToggleTheme={toggleTheme}
       onLogout={handleLogout}
     />
   );
@@ -141,7 +171,7 @@ function LoginPage({
   );
 }
 
-function Dashboard({ token, user, onLogout }: DashboardProps) {
+function Dashboard({ token, user, theme, onToggleTheme, onLogout }: DashboardProps) {
   const [health, setHealth] = useState<HealthStatus>("checking");
   const [activePage, setActivePage] = useState<DashboardPage>("overview");
   const canGenerateRoster = user.role === "ADMIN" || user.role === "OPERATIONS_MANAGER";
@@ -204,6 +234,17 @@ function Dashboard({ token, user, onLogout }: DashboardProps) {
           ))}
         </nav>
         <div className="sidebar-bottom">
+          <button
+            className="theme-toggle"
+            type="button"
+            onClick={onToggleTheme}
+            aria-pressed={theme === "dark"}
+            aria-label={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"}
+          >
+            <span className="theme-toggle-icon" aria-hidden="true">{theme === "dark" ? "☀" : "☾"}</span>
+            <span className="theme-toggle-label">{theme === "dark" ? "Light mode" : "Dark mode"}</span>
+            <span className={`theme-toggle-pill${theme === "dark" ? " is-dark" : ""}`} aria-hidden="true" />
+          </button>
           <div className="help-card">
             <div className="help-icon">?</div>
             <strong>Need a hand?</strong>
