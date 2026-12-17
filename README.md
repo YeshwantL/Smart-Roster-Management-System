@@ -236,7 +236,7 @@ Copy-Item .env.example .env
 npm run dev
 ```
 
-Open the URL Vite prints (normally `http://localhost:5173`). The access token is kept in React memory rather than persistent browser storage; reloading the page requires signing in again. Sign out clears the in-memory token.
+Open the URL Vite prints (normally `http://localhost:5173`). The short-lived JWT session is persisted in `localStorage` until expiration or sign-out so refreshing the page preserves your current view; signing out clears the stored session.
 
 ## Tests
 

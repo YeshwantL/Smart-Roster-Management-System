@@ -51,10 +51,51 @@ const navigation = [
   { icon: "⚑", label: "Conflicts", page: "conflicts" as const },
 ];
 
+const SESSION_STORAGE_KEY = "datastraw-session";
+
+type StoredSession = {
+  accessToken: string;
+  expiresAt: number;
+};
+
+function readStoredSession(): StoredSession | null {
+  try {
+    const raw = window.localStorage.getItem(SESSION_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<StoredSession>;
+    if (
+      typeof parsed.accessToken !== "string"
+      || !parsed.accessToken
+      || typeof parsed.expiresAt !== "number"
+      || parsed.expiresAt <= Date.now()
+    ) {
+      window.localStorage.removeItem(SESSION_STORAGE_KEY);
+      return null;
+    }
+    return { accessToken: parsed.accessToken, expiresAt: parsed.expiresAt };
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredSession(session: StoredSession | null): void {
+  try {
+    if (session === null) {
+      window.localStorage.removeItem(SESSION_STORAGE_KEY);
+    } else {
+      window.localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(session));
+    }
+  } catch {
+    // Ignore storage errors in restricted environments.
+  }
+}
+
 function App() {
-  const [token, setToken] = useState<string | null>(null);
+  const [initialSession] = useState<StoredSession | null>(readStoredSession);
+  const [token, setToken] = useState<string | null>(initialSession?.accessToken ?? null);
   const [user, setUser] = useState<CurrentUser | null>(null);
-  const [expiresAt, setExpiresAt] = useState<number | null>(null);
+  const [expiresAt, setExpiresAt] = useState<number | null>(initialSession?.expiresAt ?? null);
+  const [isRestoringSession, setIsRestoringSession] = useState<boolean>(initialSession !== null);
   const [loginError, setLoginError] = useState("");
   const [theme, setTheme] = useState<ThemeMode>(getInitialTheme);
 
@@ -76,8 +117,34 @@ function App() {
     setToken(null);
     setUser(null);
     setExpiresAt(null);
+    setIsRestoringSession(false);
+    writeStoredSession(null);
     window.history.replaceState(null, "", "/");
   };
+
+  useEffect(() => {
+    if (!token || user) return;
+    let active = true;
+    setIsRestoringSession(true);
+    void getCurrentUser(token)
+      .then((currentUser) => {
+        if (!active) return;
+        setUser(currentUser);
+      })
+      .catch(() => {
+        if (!active) return;
+        setToken(null);
+        setUser(null);
+        setExpiresAt(null);
+        writeStoredSession(null);
+      })
+      .finally(() => {
+        if (active) setIsRestoringSession(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [token, user]);
 
   useEffect(() => {
     if (expiresAt === null) return;
@@ -85,6 +152,7 @@ function App() {
       setToken(null);
       setUser(null);
       setExpiresAt(null);
+      writeStoredSession(null);
       setLoginError("Your session has expired. Please sign in again.");
     }, Math.max(0, expiresAt - Date.now()));
     return () => window.clearTimeout(timeout);
@@ -95,14 +163,28 @@ function App() {
     try {
       const result = await login(email, password);
       const currentUser = await getCurrentUser(result.accessToken);
+      const nextExpiresAt = Date.now() + result.expiresIn * 1000;
+      writeStoredSession({ accessToken: result.accessToken, expiresAt: nextExpiresAt });
       setToken(result.accessToken);
       setUser(currentUser);
-      setExpiresAt(Date.now() + result.expiresIn * 1000);
+      setExpiresAt(nextExpiresAt);
     } catch (error) {
       handleLogout();
       setLoginError(error instanceof Error ? error.message : "Unable to sign in");
     }
   };
+
+  if (isRestoringSession) {
+    return (
+      <main className="login-page">
+        <section className="login-card" role="status" aria-live="polite">
+          <div className="eyebrow">SMART ROSTER MANAGEMENT</div>
+          <h1>Restoring session…</h1>
+          <p className="login-copy">Checking your workspace session.</p>
+        </section>
+      </main>
+    );
+  }
 
   if (!token || !user) {
     return <LoginPage error={loginError} onLogin={handleLogin} />;

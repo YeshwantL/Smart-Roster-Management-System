@@ -266,6 +266,7 @@ describe("role-based navigation and employee actions", () => {
     await screen.findByRole("heading", { name: "Add operational pod" });
 
     cleanup();
+    window.localStorage.clear();
     await signIn("EMPLOYEE");
     fireEvent.click(screen.getByRole("button", { name: "Schedule" }));
     await screen.findByRole("heading", { name: "Schedule management" });
@@ -330,5 +331,19 @@ describe("role-based navigation and employee actions", () => {
     );
     await screen.findByRole("heading", { name: "Team dashboard" });
     pushSpy.mockRestore();
+  });
+
+  it("keeps the user signed in and on the same page across a simulated reload", async () => {
+    await signIn("OPERATIONS_MANAGER");
+    fireEvent.click(screen.getByRole("button", { name: /Active brands/ }));
+    await screen.findByRole("heading", { name: "Add brand" });
+
+    cleanup();
+    render(<App />);
+    await screen.findByRole("heading", { name: "Add brand" });
+
+    fireEvent.click(screen.getAllByRole("button", { name: "Sign out" })[0]);
+    await screen.findByRole("heading", { name: "Welcome back" });
+    expect(window.localStorage.getItem("datastraw-session")).toBeNull();
   });
 });
