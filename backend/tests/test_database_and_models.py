@@ -19,9 +19,10 @@ from app.models import (
     OperatingRule,
     Pod,
     Process,
+    RosterVersion,
     WeeklyOffPreference,
 )
-from app.services.seed import seed_data
+from app.services.seed import reset_and_seed_data, seed_data
 
 
 def test_database_connection_and_seeded_model_counts(db_session) -> None:
@@ -145,3 +146,24 @@ def test_seeded_brands_follow_single_and_multi_employee_distribution(db_session)
 
     assert single_employee_brands == 8
     assert multi_employee_brands == 2
+
+
+def test_reset_and_seed_data_clears_operations_and_restores_defaults(db_session) -> None:
+    db_session.add(
+        Brand(
+            id=uuid4(),
+            code="CUSTOM",
+            name="Custom Test Brand",
+            client_name="Custom Test Brand",
+        )
+    )
+    db_session.flush()
+    assert db_session.scalar(select(func.count()).select_from(Brand)) == 11
+
+    counts = reset_and_seed_data(db_session)
+    db_session.commit()
+
+    assert counts["brands"] == 10
+    assert counts["employees"] == 127
+    assert counts["employee_assignments"] == 45
+    assert db_session.scalar(select(func.count()).select_from(RosterVersion)) == 0

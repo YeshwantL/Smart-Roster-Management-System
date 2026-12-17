@@ -1,16 +1,18 @@
+import argparse
 import json
 from datetime import date, time
 from pathlib import Path
 from uuid import NAMESPACE_URL, UUID, uuid5
 
 from dotenv import load_dotenv
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select, text
 from sqlalchemy.orm import Session
 
 load_dotenv(Path(__file__).resolve().parents[2] / ".env")
 
 from app.database import SessionLocal
 from app.models import (
+    Base,
     Brand,
     CompOffRecord,
     CompOffStatus,
@@ -23,12 +25,19 @@ from app.models import (
     Holiday,
     HolidayPolicy,
     HolidayProcessOverride,
+    InAppNotification,
     Leave,
     LeaveStatus,
     OperatingCalendar,
     OperatingRule,
     Pod,
     Process,
+    RosterApproval,
+    RosterChangeImpact,
+    RosterConflict,
+    RosterEditAudit,
+    RosterEntry,
+    RosterVersion,
     WeeklyOffPreference,
 )
 from app.services.security import hash_password
@@ -641,8 +650,58 @@ def seed_database() -> dict[str, int]:
         return seed_data(db)
 
 
+def reset_and_seed_data(db: Session) -> dict[str, int]:
+    bind = db.get_bind()
+    if bind is not None and bind.dialect.name == "postgresql":
+        table_names = ", ".join(
+            f'"{table.name}"' for table in Base.metadata.sorted_tables
+        )
+        db.execute(text(f"TRUNCATE TABLE {table_names} RESTART IDENTITY CASCADE"))
+    else:
+        for model in (
+            InAppNotification,
+            RosterApproval,
+            RosterChangeImpact,
+            RosterEditAudit,
+            RosterConflict,
+            RosterEntry,
+            RosterVersion,
+            Leave,
+            CompOffRecord,
+            EmployeeScheduleException,
+            EmployeeWeeklyOff,
+            WeeklyOffPreference,
+            EmployeeAvailability,
+            EmployeeAssignment,
+            HolidayProcessOverride,
+            Holiday,
+            OperatingRule,
+            OperatingCalendar,
+            Process,
+            Brand,
+            Employee,
+            Pod,
+        ):
+            db.execute(delete(model))
+    db.flush()
+    return seed_data(db)
+
+
+def reset_and_seed_database() -> dict[str, int]:
+    with SessionLocal.begin() as db:
+        return reset_and_seed_data(db)
+
+
 def main() -> None:
-    print(json.dumps(seed_database(), indent=2, sort_keys=True))
+    parser = argparse.ArgumentParser(description="Seed or reset DataStraw demo data.")
+    parser.add_argument(
+        "--reset",
+        action="store_true",
+        help="Clear all application tables and re-seed default demo data.",
+    )
+    args = parser.parse_args()
+    counts = reset_and_seed_database() if args.reset else seed_database()
+    print(json.dumps(counts, indent=2, sort_keys=True))
 
 
 if __name__ == "__main__":
